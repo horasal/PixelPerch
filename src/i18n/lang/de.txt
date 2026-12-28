@@ -845,3 +845,17 @@ Pin lyrics over maximised windows	Songtext über maximierten Fenstern anheften
 Keep closed-island lyrics visible instead of shrinking to a thin line	Die geschlossene Insel zeigt den Songtext weiter an, statt zu einer dünnen Linie zu schrumpfen
 Stay visible on notifications	Bei Benachrichtigungen sichtbar bleiben
 With Auto-hide on: keep the dock out while an app has an unread notification or flashes	Bei aktivem automatischem Ausblenden: Dock sichtbar lassen, solange eine App ungelesene Benachrichtigungen hat oder blinkt
+Hide Windows' taskbar without the dock	Windows-Taskleiste ohne Dock ausblenden
+Hides the native taskbar to save resources when using only the island	Blendet die System-Taskleiste aus, um Ressourcen zu sparen, wenn nur die Insel genutzt wird
+IME on closed island	IME auf geschlossener Insel
+New window	Neues Fenster
+No open windows	Keine offenen Fenster
+No pinned apps	Keine angehefteten Apps
+No tray icons	Keine Infobereichssymbole
+Off: stops tray monitoring to save resources when the dock is off	Aus: beendet die Infobereichsüberwachung zum Ressourcensparen, wenn das Dock aus ist
+Open windows	Offene Fenster
+Recent apps in Taskbar tab	Zuletzt genutzte Apps im Taskleisten-Tab
+Remove from recent	Aus Zuletzt entfernen
+Show current input method mode beside the clock	Aktuellen Eingabemethodenmodus neben der Uhr anzeigen
+Show recently opened apps in the right pane	Zuletzt geöffnete Apps im rechten Bereich anzeigen
+System tray in Taskbar tab	Infobereich im Taskleisten-Tab

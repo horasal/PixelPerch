@@ -135,6 +135,8 @@ pub enum AppEvent {
     Identity(crate::setup::identity::Outcome),
     /// An app added, changed or removed a tray icon.
     TrayChanged,
+    /// The foreground window changed (for island Taskbar panel & recent apps).
+    ForegroundChanged,
 }
 
 /// Cloneable, thread-safe handle for sending events to the UI thread.

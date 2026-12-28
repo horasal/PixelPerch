@@ -845,3 +845,17 @@ Pin lyrics over maximised windows	Закрепить текст песни по�
 Keep closed-island lyrics visible instead of shrinking to a thin line	Закрытый остров продолжает показывать текст песни вместо того, чтобы сворачиваться в тонкую линию
 Stay visible on notifications	Оставлять видимой при уведомлениях
 With Auto-hide on: keep the dock out while an app has an unread notification or flashes	При включённом автоскрытии: держать панель открытой, пока у приложения есть непрочитанное уведомление или оно мигает
+Hide Windows' taskbar without the dock	Скрыть панель задач Windows без дока
+Hides the native taskbar to save resources when using only the island	Скрывает системную панель задач для экономии ресурсов при использовании только острова
+IME on closed island	IME на закрытом острове
+New window	Новое окно
+No open windows	Нет открытых окон
+No pinned apps	Нет закреплённых приложений
+No tray icons	Нет значков в трее
+Off: stops tray monitoring to save resources when the dock is off	Выкл.: останавливает отслеживание трея для экономии ресурсов при выключенном доке
+Open windows	Открытые окна
+Recent apps in Taskbar tab	Недавние приложения во вкладке Панель задач
+Remove from recent	Удалить из недавних
+Show current input method mode beside the clock	Показывать текущий режим ввода рядом с часами
+Show recently opened apps in the right pane	Показывать недавно открытые приложения на правой панели
+System tray in Taskbar tab	Системный трей во вкладке Панель задач

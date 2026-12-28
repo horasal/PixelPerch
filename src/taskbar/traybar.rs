@@ -119,7 +119,7 @@ impl Host {
     /// Windows' choice of icons may have changed (the person was just in
     /// Settings): read it again, and redraw if the dock's icons change.
     pub(super) fn recheck_tray_settings(&mut self) {
-        if self.tray.is_none() {
+        if !super::tray_exists() {
             return;
         }
         let before: Vec<TrayId> = self.tray_view.shown.iter().map(|i| i.id).collect();
@@ -142,18 +142,18 @@ impl Host {
 
     /// Drops the icons of apps that are gone, and shows the rest.
     pub(super) fn sweep_tray(&mut self) {
-        if self.tray.as_ref().is_some_and(|t| t.remove_dead()) {
+        if super::tray_remove_dead() {
             self.on_tray_changed();
         }
     }
 
     /// Reads the icons again from the receiver.
     pub(super) fn refresh_tray(&mut self) {
-        let Some(t) = &self.tray else {
+        if !super::tray_exists() {
             self.tray_view = TrayView::default();
             return;
-        };
-        let all = t.snapshot();
+        }
+        let all = super::tray_snapshot();
         let view = &mut self.tray_view;
         let ids: Vec<TrayId> = all.iter().map(|i| i.id).collect();
         if ids != view.ids {
@@ -226,7 +226,9 @@ impl Host {
     /// When `bar` is given (e.g. a click or hover on another screen), its
     /// rects are reported so apps open their popups on that screen.
     pub(super) fn publish_tray_rects_for(&self, bar: Option<usize>) {
-        let Some(t) = &self.tray else { return };
+        if !super::tray_exists() {
+            return;
+        }
         let mut rects = Vec::new();
         let target = bar.filter(|&i| i < self.bars.len() && self.bar_has_tray(i)).or_else(|| self.main_bar());
         if let Some(i) = target {
@@ -237,7 +239,7 @@ impl Host {
         if let Some(f) = self.flyout.as_ref().filter(|f| f.flyout.kind == FlyoutKind::TrayOverflow) {
             rects.extend(f.tray.iter().map(|ic| ic.id).zip(overflow_on_screen(f)));
         }
-        t.set_rects(rects);
+        super::tray_set_rects(rects);
     }
 
     /// A click on dock `i`'s tray icon `k`.
@@ -267,15 +269,13 @@ impl Host {
             return;
         }
         self.publish_tray_rects_for(Some(i));
-        let silent = self.tray.as_ref().is_some_and(|t| t.is_silent(icon.id));
+        let silent = super::tray_is_silent(icon.id);
         if click != TrayClick::Right {
             super::winwatch::expect_app(super::tray::wide_handle(icon.hwnd));
         }
         if !post_click(icon, click, cursor()) {
             // Its app is gone without saying so.
-            if let Some(t) = &self.tray {
-                t.remove_window(icon.hwnd);
-            }
+            super::tray_remove_window(icon.hwnd);
             self.on_tray_changed();
         } else if silent {
             self.click_silent(i, icon, click);
@@ -285,9 +285,7 @@ impl Host {
     /// A click whose app hasn't said where clicks go: it is asked once more,
     /// and meanwhile its program can be opened.
     fn click_silent(&mut self, bar: usize, icon: &Icon, click: TrayClick) {
-        if let Some(t) = &self.tray {
-            t.ask_silent();
-        }
+        super::tray_ask_silent();
         let Some(i) = (bar < self.bars.len()).then_some(bar).or_else(|| self.main_bar()) else { return };
         if click == TrayClick::Right {
             let on_dock = self.tray_view.shown.iter().position(|s| s.id == icon.id);

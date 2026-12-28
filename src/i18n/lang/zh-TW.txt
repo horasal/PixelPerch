@@ -845,3 +845,17 @@ Pin lyrics over maximised windows	在最大化的視窗上方固定歌詞
 Keep closed-island lyrics visible instead of shrinking to a thin line	靈動島收起後仍會顯示歌詞，不會縮成一條細線
 Stay visible on notifications	有通知時保持顯示
 With Auto-hide on: keep the dock out while an app has an unread notification or flashes	開啟自動隱藏時：只要應用程式有未讀通知或正在閃爍，就保持 Dock 可見
+Hide Windows' taskbar without the dock	不啟用 Dock 時隱藏 Windows 工作列
+Hides the native taskbar to save resources when using only the island	僅使用動態島時隱藏原生工作列以節省資源
+IME on closed island	收起態動態島顯示輸入法狀態
+New window	新視窗
+No open windows	沒有開啟的視窗
+No pinned apps	沒有釘選的應用程式
+No tray icons	目前沒有系統匣圖示
+Off: stops tray monitoring to save resources when the dock is off	關閉：Dock 也關閉時停止系統匣監控以節省資源
+Open windows	開啟的視窗
+Recent apps in Taskbar tab	工作列分頁顯示最近開啟
+Remove from recent	從最近開啟中移除
+Show current input method mode beside the clock	在時鐘旁顯示目前輸入法狀態圖示
+Show recently opened apps in the right pane	在右側區域顯示最近開啟過的應用程式
+System tray in Taskbar tab	工作列分頁顯示系統匣

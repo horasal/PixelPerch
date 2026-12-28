@@ -140,6 +140,37 @@ pub fn with_mode(label: Option<LangLabel>, mode: Option<&str>) -> Option<LangLab
     }
 }
 
+/// Compact badge for the closed island: `(label, is_native_ime)`.
+/// Uses the IME sign (`中`/`英`/`あ`/`カ`/`가`/`A`) for CJK input methods,
+/// falling back to a 2-letter layout tag (`EN`, `DE`, ...).
+pub fn island_ime_badge(ime: Option<&'static str>, layout_lang: Option<&str>) -> Option<(String, bool)> {
+    if let Some(m) = ime {
+        let is_native = matches!(m, "中" | "あ" | "カ" | "가");
+        return Some((m.to_string(), is_native));
+    }
+    let code = layout_lang?.trim().to_ascii_uppercase();
+    if code.is_empty() {
+        return None;
+    }
+    let short = match code.as_str() {
+        "ENG" => "EN".to_string(),
+        "ZHO" => "ZH".to_string(),
+        "JPN" => "JP".to_string(),
+        "KOR" => "KO".to_string(),
+        "DEU" => "DE".to_string(),
+        "FRA" => "FR".to_string(),
+        "SPA" => "ES".to_string(),
+        "RUS" => "RU".to_string(),
+        "POR" => "PT".to_string(),
+        "VIE" => "VI".to_string(),
+        "TUR" => "TR".to_string(),
+        "HIN" => "HI".to_string(),
+        "HEB" => "HE".to_string(),
+        other => other.chars().take(2).collect(),
+    };
+    Some((short, false))
+}
+
 /// Every installed layout, in Windows' order.
 pub fn installed() -> Vec<Layout> {
     let rows = installed_hkls()
@@ -401,6 +432,21 @@ mod tests {
         assert_eq!(with_mode(None, Some("英")), Some(LangLabel { lang: "英".into(), region: String::new() }));
         assert_eq!(with_mode(zho.clone(), None), zho);
         assert_eq!(with_mode(None, None), None);
+    }
+
+    #[test]
+    fn island_ime_badge_formats_modes_and_layout_fallback() {
+        assert_eq!(island_ime_badge(Some("中"), Some("ZHO")), Some(("中".into(), true)));
+        assert_eq!(island_ime_badge(Some("英"), Some("ZHO")), Some(("英".into(), false)));
+        assert_eq!(island_ime_badge(Some("あ"), Some("JPN")), Some(("あ".into(), true)));
+        assert_eq!(island_ime_badge(Some("カ"), Some("JPN")), Some(("カ".into(), true)));
+        assert_eq!(island_ime_badge(Some("가"), Some("KOR")), Some(("가".into(), true)));
+        assert_eq!(island_ime_badge(Some("A"), Some("JPN")), Some(("A".into(), false)));
+        assert_eq!(island_ime_badge(None, Some("ENG")), Some(("EN".into(), false)));
+        assert_eq!(island_ime_badge(None, Some("fra")), Some(("FR".into(), false)));
+        assert_eq!(island_ime_badge(None, Some("ita")), Some(("IT".into(), false)));
+        assert_eq!(island_ime_badge(None, Some("  ")), None);
+        assert_eq!(island_ime_badge(None, None), None);
     }
 
     #[test]

@@ -845,3 +845,17 @@ Pin lyrics over maximised windows	최대화된 창 위에 가사 고정
 Keep closed-island lyrics visible instead of shrinking to a thin line	닫힌 아일랜드를 얇은 선으로 줄이지 않고 가사를 계속 표시합니다
 Stay visible on notifications	알림 시 계속 표시
 With Auto-hide on: keep the dock out while an app has an unread notification or flashes	자동 숨기기가 켜져 있을 때 읽지 않은 알림이 있거나 깜박이는 앱이 있으면 독을 계속 표시합니다
+Hide Windows' taskbar without the dock	독 없이 Windows 작업 표시줄 숨기기
+Hides the native taskbar to save resources when using only the island	아일랜드만 사용할 때 리소스 절약을 위해 기본 작업 표시줄을 숨깁니다
+IME on closed island	닫힌 아일랜드에 IME 표시
+New window	새 창
+No open windows	열린 창이 없습니다
+No pinned apps	고정된 앱이 없습니다
+No tray icons	트레이 아이콘이 없습니다
+Off: stops tray monitoring to save resources when the dock is off	꺼짐: 독이 꺼진 상태에서 리소스 절약을 위해 트레이 감시를 중지합니다
+Open windows	열린 창
+Recent apps in Taskbar tab	작업 표시줄 탭에 최근 앱 표시
+Remove from recent	최근 항목에서 제거
+Show current input method mode beside the clock	시계 옆에 현재 입력기 모드를 표시합니다
+Show recently opened apps in the right pane	오른쪽 영역에 최근에 연 앱을 표시합니다
+System tray in Taskbar tab	작업 표시줄 탭에 시스템 트레이 표시

@@ -845,3 +845,17 @@ Pin lyrics over maximised windows	Anclar la letra sobre ventanas maximizadas
 Keep closed-island lyrics visible instead of shrinking to a thin line	La isla cerrada sigue mostrando la letra en vez de reducirse a una línea fina
 Stay visible on notifications	Mantener visible con notificaciones
 With Auto-hide on: keep the dock out while an app has an unread notification or flashes	Con Ocultar automáticamente activado: mantiene el dock visible mientras una aplicación tenga notificaciones sin leer o parpadee
+Hide Windows' taskbar without the dock	Ocultar la barra de tareas de Windows sin el dock
+Hides the native taskbar to save resources when using only the island	Oculta la barra de tareas nativa para ahorrar recursos al usar solo la isla
+IME on closed island	IME en la isla cerrada
+New window	Nueva ventana
+No open windows	No hay ventanas abiertas
+No pinned apps	No hay aplicaciones ancladas
+No tray icons	No hay iconos de bandeja
+Off: stops tray monitoring to save resources when the dock is off	Desactivado: detiene la supervisión de la bandeja para ahorrar recursos si el dock está desactivado
+Open windows	Ventanas abiertas
+Recent apps in Taskbar tab	Aplicaciones recientes en la pestaña Barra de tareas
+Remove from recent	Quitar de recientes
+Show current input method mode beside the clock	Mostrar el modo actual del método de entrada junto al reloj
+Show recently opened apps in the right pane	Mostrar las aplicaciones abiertas recientemente en el panel derecho
+System tray in Taskbar tab	Bandeja del sistema en la pestaña Barra de tareas

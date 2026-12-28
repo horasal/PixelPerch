@@ -846,3 +846,17 @@ Pin lyrics over maximised windows	הצמדת מילות השיר מעל חלונ
 Keep closed-island lyrics visible instead of shrinking to a thin line	כשהאי סגור, הוא ממשיך להציג את מילות השיר במקום להצטמצם לקו דק
 Stay visible on notifications	השאר גלוי בעת התראות
 With Auto-hide on: keep the dock out while an app has an unread notification or flashes	כאשר הסתרה אוטומטית פעילה: משאיר את הסרגל גלוי כל עוד לאפליקציה יש התראה שלא נקראה או שהיא מהבהבת
+Hide Windows' taskbar without the dock	הסתר את שורת המשימות של Windows ללא העגינה
+Hides the native taskbar to save resources when using only the island	מסתיר את שורת המשימות המקורית כדי לחסוך במשאבים בשימוש באי בלבד
+IME on closed island	מצב IME באי סגור
+New window	חלון חדש
+No open windows	אין חלונות פתוחים
+No pinned apps	אין אפליקציות מוצמדות
+No tray icons	אין סמלי מגש
+Off: stops tray monitoring to save resources when the dock is off	כבוי: מפסיק את ניטור המגש כדי לחסוך במשאבים כשהעגינה כבויה
+Open windows	חלונות פתוחים
+Recent apps in Taskbar tab	אפליקציות אחרונות בלשונית שורת המשימות
+Remove from recent	הסר מהאחרונים
+Show current input method mode beside the clock	הצג את מצב שיטת הקלט הנוכחי ליד השעון
+Show recently opened apps in the right pane	הצג אפליקציות שנפתחו לאחרונה בחלונית הימנית
+System tray in Taskbar tab	מגש המערכת בלשונית שורת המשימות

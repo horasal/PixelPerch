@@ -845,3 +845,17 @@ Pin lyrics over maximised windows	最大化したウィンドウの上に歌詞�
 Keep closed-island lyrics visible instead of shrinking to a thin line	閉じたアイランドを細い線に縮めず、歌詞を表示し続けます
 Stay visible on notifications	通知がある間は表示を維持
 With Auto-hide on: keep the dock out while an app has an unread notification or flashes	自動非表示がオンのとき、未読通知または点滅中のアプリがある間はドックを表示したままにします
+Hide Windows' taskbar without the dock	ドックなしで Windows のタスクバーを非表示にする
+Hides the native taskbar to save resources when using only the island	アイランドのみ使用時にシステムタスクバーを非表示にしてリソースを節約します
+IME on closed island	閉じたアイランドに IME を表示
+New window	新しいウィンドウ
+No open windows	開いているウィンドウはありません
+No pinned apps	ピン留めされたアプリはありません
+No tray icons	トレイアイコンはありません
+Off: stops tray monitoring to save resources when the dock is off	オフ: ドック無効時にトレイ監視を停止してリソースを節約します
+Open windows	開いているウィンドウ
+Recent apps in Taskbar tab	タスクバータブに最近のアプリを表示
+Remove from recent	履歴から削除
+Show current input method mode beside the clock	時計の横に現在の入力モードを表示します
+Show recently opened apps in the right pane	右ペインに最近開いたアプリを表示します
+System tray in Taskbar tab	タスクバータブにシステムトレイを表示

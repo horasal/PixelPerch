@@ -12,6 +12,7 @@ use crate::ui::painter::Painter;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum PanelId {
+    Dock,
     Music,
     Ai,
     Calendar,
@@ -32,6 +33,7 @@ pub enum PanelId {
 impl PanelId {
     pub fn config_name(self) -> &'static str {
         match self {
+            PanelId::Dock => "dock",
             PanelId::Music => "music",
             PanelId::Ai => "ai",
             PanelId::Calendar => "calendar",
@@ -52,6 +54,7 @@ impl PanelId {
 
     pub fn from_config_name(s: &str) -> Option<PanelId> {
         match s.to_ascii_lowercase().as_str() {
+            "dock" => Some(PanelId::Dock),
             "music" => Some(PanelId::Music),
             "ai" => Some(PanelId::Ai),
             "calendar" => Some(PanelId::Calendar),
@@ -74,6 +77,7 @@ impl PanelId {
     /// The tab's name, in English: translate it with `tr` where it is shown.
     pub fn title(self) -> &'static str {
         match self {
+            PanelId::Dock => k!("Taskbar"),
             PanelId::Music => k!("Music"),
             PanelId::Ai => k!("AI"),
             PanelId::Calendar => k!("Calendar"),
@@ -95,6 +99,7 @@ impl PanelId {
     /// Segoe Fluent Icons glyph for the tab.
     pub fn glyph(self) -> char {
         match self {
+            PanelId::Dock => '\u{E75B}',
             PanelId::Music => '\u{E8D6}',
             PanelId::Ai => '\u{E99A}',
             PanelId::Calendar => '\u{E787}',
@@ -146,6 +151,10 @@ pub struct Ctx<'a> {
     pub tx: &'a EventSender,
     pub hwnd: HWND,
     pub dev: &'a RenderDevice,
+    /// Top-left of the island content surface in physical screen pixels.
+    pub origin: (i32, i32),
+    /// Monitor DPI scale factor for converting DIP coordinates to screen pixels.
+    pub scale: f32,
 }
 
 /// A small live indicator shown on the collapsed strip (music playing, unread dot).
@@ -192,6 +201,18 @@ pub trait Panel {
     fn on_right_click(&mut self, _x: f32, _y: f32, _ctx: &mut Ctx) -> Option<crate::ui::textbox::Clicked> {
         None
     }
+    /// A right click that handles its own popup menu or action at `(x, y)` (DIP).
+    fn on_right_action(&mut self, _x: f32, _y: f32, _ctx: &mut Ctx) -> bool {
+        false
+    }
+    /// A middle click at `(x, y)` (DIP).
+    fn on_middle_click(&mut self, _x: f32, _y: f32, _ctx: &mut Ctx) -> bool {
+        false
+    }
+    /// A left double click at `(x, y)` (DIP).
+    fn on_double_click(&mut self, _x: f32, _y: f32, _ctx: &mut Ctx) -> bool {
+        false
+    }
     /// The one-line box that is typed into, if there is one now.
     fn field(&mut self) -> Option<&mut crate::ui::field::Field> {
         None
@@ -203,6 +224,14 @@ pub trait Panel {
     }
     /// Where the pointer is (before a wheel turn).
     fn on_hover(&mut self, _x: f32, _y: f32) {}
+    /// Pointer moved inside the open panel; returns true when a redraw is needed.
+    fn on_pointer_move(&mut self, _x: f32, _y: f32) -> bool {
+        false
+    }
+    /// Pointer left the open panel; returns true when a redraw is needed.
+    fn on_pointer_leave(&mut self) -> bool {
+        false
+    }
     /// In use though the pointer is elsewhere: the island stays open.
     fn holds_open(&self) -> bool {
         false

@@ -845,3 +845,17 @@ Pin lyrics over maximised windows	अधिकतम आकार की वि�
 Keep closed-island lyrics visible instead of shrinking to a thin line	बंद आइलैंड को पतली लाइन में समेटने के बजाय उस पर गाने के बोल दिखाते रहें
 Stay visible on notifications	सूचनाओं पर दृश्यमान रहें
 With Auto-hide on: keep the dock out while an app has an unread notification or flashes	ऑटो-हाइड चालू होने पर: जब तक किसी ऐप में अपठित सूचना हो या वह फ़्लैश कर रहा हो, डॉक को बाहर रखें
+Hide Windows' taskbar without the dock	डॉक के बिना Windows टास्कबार छिपाएँ
+Hides the native taskbar to save resources when using only the island	केवल आइलैंड का उपयोग करते समय संसाधन बचाने के लिए मूल टास्कबार छिपाता है
+IME on closed island	बंद आइलैंड पर IME
+New window	नई विंडो
+No open windows	कोई खुली विंडो नहीं
+No pinned apps	कोई पिन किए गए ऐप नहीं
+No tray icons	कोई ट्रे आइकन नहीं
+Off: stops tray monitoring to save resources when the dock is off	बंद: डॉक बंद होने पर संसाधन बचाने के लिए ट्रे मॉनिटरिंग रोकता है
+Open windows	खुली विंडो
+Recent apps in Taskbar tab	टास्कबार टैब में हाल के ऐप
+Remove from recent	हाल के से हटाएँ
+Show current input method mode beside the clock	घड़ी के पास वर्तमान इनपुट विधि मोड दिखाएँ
+Show recently opened apps in the right pane	दाएँ पैनल में हाल ही में खोले गए ऐप दिखाएँ
+System tray in Taskbar tab	टास्कबार टैब में सिस्टम ट्रे

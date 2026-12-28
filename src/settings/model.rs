@@ -245,6 +245,11 @@ pub fn pages() -> Vec<Page> {
                     k!("Wider while music plays, with the title and artist beside the cover"),
                     toggle("island", "music_title", |c| c.island.music_title),
                 ),
+                row(
+                    k!("IME on closed island"),
+                    k!("Show current input method mode beside the clock"),
+                    toggle("island", "ime", |c| c.island.ime),
+                ),
                 row(k!("Language"), k!("Of the words in the island, the dock and Settings"), Control::Language),
             ],
         },
@@ -346,6 +351,11 @@ pub fn pages() -> Vec<Page> {
                     k!("Use PixelPerch's taskbar"),
                     k!("Hides Windows' taskbar while on. Right-click the dock for Show Windows taskbar."),
                     toggle("taskbar", "enabled", |c| c.taskbar.enabled),
+                ),
+                row(
+                    k!("Hide Windows' taskbar without the dock"),
+                    k!("Hides the native taskbar to save resources when using only the island"),
+                    toggle("taskbar", "hide_windows_only", |c| c.taskbar.hide_windows_only),
                 ),
                 row(
                     k!("Shape"),
@@ -614,6 +624,8 @@ pub fn pages() -> Vec<Page> {
                             get: |c| if c.taskmgr.sort == SortBy::Memory { "memory" } else { "cpu" },
                         },
                     ),
+                    row(k!("Recent apps in Taskbar tab"), k!("Show recently opened apps in the right pane"), toggle("dock", "show_recent", |c| c.dock.show_recent)).apart(),
+                    row(k!("System tray in Taskbar tab"), k!("Off: stops tray monitoring to save resources when the dock is off"), toggle("dock", "tray", |c| c.dock.tray)),
                 ])
                 .collect(),
         },
@@ -798,7 +810,7 @@ mod tests {
             .collect();
         assert_eq!(
             keys,
-            ["enabled", "shape", "width", "edge", "vertical_align", "autohide", "hide", "show_on_notification", "under", "monitors", "apps", "tray", "badges", "start_logo", "start", "search", "start_opens", "search_opens", "win_keys", "mic", "network", "net_speed", "sound", "show_battery", "language", "ime", "battery", "quick", "clock", "wheel_volume", "middle_close", "recycle_bin", "desktop", "desktop_line", "zoom", "highlight", "speed", "height", "icons", "compact_status_icons", "gap"]
+            ["enabled", "hide_windows_only", "shape", "width", "edge", "vertical_align", "autohide", "hide", "show_on_notification", "under", "monitors", "apps", "tray", "badges", "start_logo", "start", "search", "start_opens", "search_opens", "win_keys", "mic", "network", "net_speed", "sound", "show_battery", "language", "ime", "battery", "quick", "clock", "wheel_volume", "middle_close", "recycle_bin", "desktop", "desktop_line", "zoom", "highlight", "speed", "height", "icons", "compact_status_icons", "gap"]
         );
     }
 
@@ -829,7 +841,7 @@ mod tests {
 
     #[test]
     fn rows_are_grouped_into_cards() {
-        assert_eq!(cards_of("General"), [0..3, 3..4, 4..10, 10..14, 14..15]);
+        assert_eq!(cards_of("General"), [0..3, 3..4, 4..10, 10..15, 15..16]);
         // The theme cards stand alone; sizes and corners each have their own card.
         assert_eq!(cards_of("Appearance"), [0..1, 1..5, 5..10, 10..13]);
         let behaviour = cards_of("Behaviour");

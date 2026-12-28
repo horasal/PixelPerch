@@ -845,3 +845,17 @@ Pin lyrics over maximised windows	Épingler les paroles au-dessus des fenêtres 
 Keep closed-island lyrics visible instead of shrinking to a thin line	L’îlot fermé continue d’afficher les paroles au lieu de se réduire à une ligne fine
 Stay visible on notifications	Rester visible lors des notifications
 With Auto-hide on: keep the dock out while an app has an unread notification or flashes	Avec le masquage automatique activé : garde le dock visible tant qu'une application a une notification non lue ou clignote
+Hide Windows' taskbar without the dock	Masquer la barre des tâches Windows sans le dock
+Hides the native taskbar to save resources when using only the island	Masque la barre native pour économiser les ressources quand seule l'île est utilisée
+IME on closed island	IME sur l'île fermée
+New window	Nouvelle fenêtre
+No open windows	Aucune fenêtre ouverte
+No pinned apps	Aucune application épinglée
+No tray icons	Aucune icône de zone de notification
+Off: stops tray monitoring to save resources when the dock is off	Désactivé : arrête la surveillance du tray pour économiser les ressources lorsque le dock est désactivé
+Open windows	Fenêtres ouvertes
+Recent apps in Taskbar tab	Applications récentes dans l'onglet Barre des tâches
+Remove from recent	Retirer des récents
+Show current input method mode beside the clock	Afficher le mode de saisie actuel à côté de l'horloge
+Show recently opened apps in the right pane	Afficher les applications récemment ouvertes dans le volet droit
+System tray in Taskbar tab	Zone de notification dans l'onglet Barre des tâches

@@ -157,7 +157,7 @@ pub struct General {
 
 impl Default for General {
     fn default() -> Self {
-        Self { start_with_windows: true, updates: true, show_tray_icon: true, follow: FollowMode::Follow, fixed_monitor: None, language: crate::i18n::SYSTEM.to_string(), windows_accent: false, alt_tab: Opens::Windows }
+        Self { start_with_windows: true, updates: false, show_tray_icon: true, follow: FollowMode::Follow, fixed_monitor: None, language: crate::i18n::SYSTEM.to_string(), windows_accent: false, alt_tab: Opens::Windows }
     }
 }
 
@@ -203,6 +203,8 @@ pub struct IslandCfg {
     pub reserve: bool,
     /// Size of the closed idle clock, in percent (`100..=150`) (#62).
     pub clock_size: f32,
+    /// Show a compact IME mode badge beside the closed island's clock.
+    pub ime: bool,
 }
 
 /// Bounds for `[island] clock_size` (percent).
@@ -248,6 +250,7 @@ impl Default for IslandCfg {
             music_title: false,
             reserve: false,
             clock_size: CLOCK_SIZE_MIN,
+            ime: true,
         }
     }
 }
@@ -304,15 +307,15 @@ impl Theme {
 }
 
 /// Every tab, in the usual order.
-pub const PANELS: [&str; 15] = [
-    "music", "search", "ai", "calendar", "todo", "notes", "widgets", "wallpapers", "tools", "shelf", "taskmgr", "screentime", "clipboard", "notifications", "controls",
+pub const PANELS: [&str; 16] = [
+    "dock", "music", "search", "ai", "calendar", "todo", "notes", "widgets", "wallpapers", "tools", "shelf", "taskmgr", "screentime", "clipboard", "notifications", "controls",
 ];
 
 /// Which tabs there were when `panels` was written.
-pub const PANELS_VERSION: u32 = 2;
+pub const PANELS_VERSION: u32 = 3;
 
 /// Tabs that came later, and with which version.
-const LATER_PANELS: [(&str, u32); 4] = [("notes", 1), ("shelf", 1), ("screentime", 1), ("todo", 2)];
+const LATER_PANELS: [(&str, u32); 5] = [("notes", 1), ("shelf", 1), ("screentime", 1), ("todo", 2), ("dock", 3)];
 
 /// `list` with the tab `name` after the one it usually comes after (or the
 /// next one before that which is there).
@@ -466,7 +469,7 @@ pub struct ClipboardCfg {
 
 impl Default for ClipboardCfg {
     fn default() -> Self {
-        Self { enabled: true, max_items: 200, capture_private: !crate::store::STORE, paste_on_click: true, skip_apps: Vec::new() }
+        Self { enabled: true, max_items: 200, capture_private: false, paste_on_click: true, skip_apps: Vec::new() }
     }
 }
 
@@ -682,6 +685,8 @@ pub fn resolved_status_order(configured: &[StatusItem]) -> [StatusItem; 8] {
 pub struct TaskbarCfg {
     /// Replace Windows' taskbar with ours (hides Windows' while on).
     pub enabled: bool,
+    /// Hide Windows' taskbar without creating the bottom dock (island-only mode).
+    pub hide_windows_only: bool,
     /// Draw our bars over Windows' taskbar without hiding it or taking over
     /// its jobs: for checking the look only.
     pub preview: bool,
@@ -785,6 +790,7 @@ impl Default for TaskbarCfg {
     fn default() -> Self {
         Self {
             enabled: false,
+            hide_windows_only: false,
             preview: false,
             monitors: BarMonitors::All,
             shape: BarShape::Notch,
@@ -1010,6 +1016,23 @@ impl Default for ScreenshotsCfg {
     }
 }
 
+/// Settings for the island's Taskbar tab (`dock`).
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DockPanelCfg {
+    /// Show recently opened unpinned apps in the right pane.
+    pub show_recent: bool,
+    /// Show the slim horizontal system tray strip at the bottom of the tab.
+    /// Off (with the bottom dock off too) stops background tray monitoring.
+    pub tray: bool,
+}
+
+impl Default for DockPanelCfg {
+    fn default() -> Self {
+        Self { show_recent: true, tray: true }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
@@ -1029,6 +1052,7 @@ pub struct Config {
     pub taskmgr: TaskMgrCfg,
     pub screentime: ScreenTimeCfg,
     pub taskbar: TaskbarCfg,
+    pub dock: DockPanelCfg,
     pub widgets: WidgetsCfg,
     pub wallpapers: WallpapersCfg,
     pub search: SearchCfg,
@@ -1054,6 +1078,7 @@ impl Default for Config {
             taskmgr: TaskMgrCfg::default(),
             screentime: ScreenTimeCfg::default(),
             taskbar: TaskbarCfg::default(),
+            dock: DockPanelCfg::default(),
             widgets: WidgetsCfg::default(),
             wallpapers: WallpapersCfg::default(),
             search: SearchCfg::default(),
@@ -1430,10 +1455,11 @@ speed = \"quick\"
     #[test]
     fn new_tabs_join_an_older_list_once() {
         let panels = |text: &str| parse(text).unwrap().panels;
-        assert_eq!(panels("panels = [\"controls\", \"calendar\", \"clipboard\"]"), ["controls", "calendar", "todo", "notes", "shelf", "screentime", "clipboard"]);
-        assert_eq!(panels("panels = [\"music\", \"tools\"]"), ["music", "todo", "notes", "tools", "shelf", "screentime"]);
-        assert_eq!(panels("panels = [\"music\", \"tools\"]\npanels_version = 1"), ["music", "todo", "tools"]);
-        assert_eq!(panels("panels = [\"music\", \"tools\"]\npanels_version = 2"), ["music", "tools"]);
+        assert_eq!(panels("panels = [\"controls\", \"calendar\", \"clipboard\"]"), ["dock", "controls", "calendar", "todo", "notes", "shelf", "screentime", "clipboard"]);
+        assert_eq!(panels("panels = [\"music\", \"tools\"]"), ["dock", "music", "todo", "notes", "tools", "shelf", "screentime"]);
+        assert_eq!(panels("panels = [\"music\", \"tools\"]\npanels_version = 1"), ["dock", "music", "todo", "tools"]);
+        assert_eq!(panels("panels = [\"music\", \"tools\"]\npanels_version = 2"), ["dock", "music", "tools"]);
+        assert_eq!(panels("panels = [\"music\", \"tools\"]\npanels_version = 3"), ["music", "tools"]);
     }
 
     #[test]
@@ -1539,5 +1565,29 @@ dodge = \"off\"").unwrap().island.dodge, Dodge::Off);
     fn show_on_notification_defaults_off_and_parses() {
         assert!(!parse("").unwrap().taskbar.show_on_notification);
         assert!(parse("[taskbar]\nshow_on_notification = true\n").unwrap().taskbar.show_on_notification);
+    }
+
+    #[test]
+    fn privacy_defaults_disable_updates_and_private_clipboard() {
+        let c = parse("").unwrap();
+        assert!(!c.general.updates);
+        assert!(!c.clipboard.capture_private);
+        let on = parse("[general]\nupdates = true\n[clipboard]\ncapture_private = true\n").unwrap();
+        assert!(on.general.updates);
+        assert!(on.clipboard.capture_private);
+    }
+
+    #[test]
+    fn island_ime_and_dock_panel_defaults_and_parse() {
+        let d = parse("").unwrap();
+        assert!(d.island.ime);
+        assert!(!d.taskbar.hide_windows_only);
+        assert!(d.dock.show_recent);
+        assert!(d.dock.tray);
+        let c = parse("[island]\nime = false\n[taskbar]\nhide_windows_only = true\n[dock]\nshow_recent = false\ntray = false\n").unwrap();
+        assert!(!c.island.ime);
+        assert!(c.taskbar.hide_windows_only);
+        assert!(!c.dock.show_recent);
+        assert!(!c.dock.tray);
     }
 }

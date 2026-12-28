@@ -845,3 +845,17 @@ Pin lyrics over maximised windows	Ghim lời bài hát trên cửa sổ phóng t
 Keep closed-island lyrics visible instead of shrinking to a thin line	Đảo khi đóng vẫn hiển thị lời bài hát thay vì thu lại thành một đường mảnh
 Stay visible on notifications	Giữ hiển thị khi có thông báo
 With Auto-hide on: keep the dock out while an app has an unread notification or flashes	Khi bật Tự động ẩn: giữ thanh dock hiển thị trong khi một ứng dụng có thông báo chưa đọc hoặc nhấp nháy
+Hide Windows' taskbar without the dock	Ẩn thanh tác vụ Windows khi không dùng dock
+Hides the native taskbar to save resources when using only the island	Ẩn thanh tác vụ gốc để tiết kiệm tài nguyên khi chỉ dùng đảo
+IME on closed island	IME trên đảo thu gọn
+New window	Cửa sổ mới
+No open windows	Không có cửa sổ nào đang mở
+No pinned apps	Không có ứng dụng đã ghim
+No tray icons	Không có biểu tượng khay hệ thống
+Off: stops tray monitoring to save resources when the dock is off	Tắt: dừng theo dõi khay hệ thống để tiết kiệm tài nguyên khi dock tắt
+Open windows	Cửa sổ đang mở
+Recent apps in Taskbar tab	Ứng dụng gần đây trong thẻ Thanh tác vụ
+Remove from recent	Xóa khỏi gần đây
+Show current input method mode beside the clock	Hiển thị chế độ bộ gõ hiện tại cạnh đồng hồ
+Show recently opened apps in the right pane	Hiển thị ứng dụng mở gần đây ở khung bên phải
+System tray in Taskbar tab	Khay hệ thống trong thẻ Thanh tác vụ

@@ -410,7 +410,7 @@ impl Launcher {
 
     /// Runs `f` on the search with what a panel may use.
     fn with_search<R>(&mut self, dev: &RenderDevice, hwnd: HWND, f: impl FnOnce(&mut SearchPanel, &mut Ctx) -> R) -> R {
-        let mut ctx = Ctx { cfg: &self.cfg, tx: &self.tx, hwnd, dev };
+        let mut ctx = Ctx { cfg: &self.cfg, tx: &self.tx, hwnd, dev, origin: (0, 0), scale: self.scale };
         f(&mut self.search, &mut ctx)
     }
 

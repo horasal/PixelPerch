@@ -226,9 +226,11 @@ Hibernate
 Hidden
 Hidden (password). Click to copy it again.
 Hidden on screen and encrypted for your Windows account
+Hide Windows' taskbar without the dock
 Hide in fullscreen
 Hide the dock
 Hides Windows' taskbar while on. Right-click the dock for Show Windows taskbar.
+Hides the native taskbar to save resources when using only the island
 Hold it down and drag
 Hover
 How fast the dock moves
@@ -239,6 +241,7 @@ How quickly the island opens and closes
 How thick the dock is
 How thick the line is over maximised windows
 IME mode
+IME on closed island
 Icon size
 Icon zoom
 Icons by the clock
@@ -361,6 +364,7 @@ New note
 New notifications drop down from the island
 New notifications from your apps show up here
 New wallpaper every day
+New window
 Next to the original, which is unchanged
 Next: {}
 Night light
@@ -374,11 +378,14 @@ No lyrics for this track
 No matches
 No more fit
 No networks found
+No open windows
 No output device
 No paired devices
+No pinned apps
 No place by that name
 No screenshot
 No sound device
+No tray icons
 No wireless displays found
 None. Use the bell-off button on a notification to mute its app.
 None. Use the button on a clipboard item to skip its app.
@@ -417,6 +424,7 @@ Of the words in the island, the dock and Settings
 Off
 Off: it opens a new window, as on Windows' taskbar
 Off: nothing is counted. It never leaves your PC.
+Off: stops tray monitoring to save resources when the dock is off
 Off: the Windows key still opens Start
 Office couldn't be started
 Office couldn't convert that file
@@ -447,6 +455,7 @@ Open island
 Open island key
 Open network
 Open width
+Open windows
 Open {}
 Opens or closes the island from any app
 Opens the Search tab from any app
@@ -509,6 +518,7 @@ RAM
 Rain
 Ready to paste; each one is saved in your Screenshots folder too
 Recent
+Recent apps in Taskbar tab
 Recently added
 Recovery
 Recycle Bin
@@ -517,6 +527,7 @@ Remote Desktop
 Remove
 Remove PixelPerch
 Remove PixelPerch from this PC?
+Remove from recent
 Removing. Windows may ask for your permission…
 Rest the pointer on the island at the top of the screen to open it. It starts with Windows; that and everything else is in its Settings.
 Restart
@@ -558,12 +569,14 @@ Settings, notes, tasks and reminders in one file
 Shape
 Show Windows taskbar
 Show Windows' taskbar
+Show current input method mode beside the clock
 Show desktop
 Show hidden icons
 Show in folder
 Show it
 Show notch
 Show notifications
+Show recently opened apps in the right pane
 Show the current line on the closed island while playing
 Show tray icon
 Showers
@@ -606,6 +619,7 @@ Sunset
 Support PixelPerch
 Synced lyrics
 System properties
+System tray in Taskbar tab
 Tabs
 Task Manager
 Task Manager order

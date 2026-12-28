@@ -845,3 +845,17 @@ Pin lyrics over maximised windows	在最大化的窗口上方固定歌词
 Keep closed-island lyrics visible instead of shrinking to a thin line	灵动岛收起后仍显示歌词，不再缩成一条细线
 Stay visible on notifications	有通知时保持显示
 With Auto-hide on: keep the dock out while an app has an unread notification or flashes	开启自动隐藏时：只要应用有未读通知或正在闪烁，就保持程序坞可见
+Hide Windows' taskbar without the dock	不启用程序坞时隐藏 Windows 任务栏
+Hides the native taskbar to save resources when using only the island	仅使用灵动岛时隐藏原生任务栏以节省资源
+IME on closed island	收起态灵动岛显示输入法状态
+New window	新窗口
+No open windows	没有打开的窗口
+No pinned apps	没有固定应用
+No tray icons	暂无托盘图标
+Off: stops tray monitoring to save resources when the dock is off	关闭：程序坞也关闭时停止托盘监听以节省资源
+Open windows	打开的窗口
+Recent apps in Taskbar tab	任务栏页显示最近打开
+Remove from recent	从最近打开中移除
+Show current input method mode beside the clock	在时钟旁显示当前输入法状态图标
+Show recently opened apps in the right pane	在右侧区域显示最近打开过的应用
+System tray in Taskbar tab	任务栏页显示系统托盘

@@ -34,6 +34,7 @@ pub mod layout;
 pub mod lang;
 pub mod lens;
 pub mod numkeys;
+pub mod panel;
 pub mod peek;
 mod peekbar;
 mod quick;
@@ -148,10 +149,14 @@ enum Mode {
 }
 
 /// `preview` wins over `enabled`, so a look never hides Windows' bar.
-/// Whether the dock will take Windows' taskbar's place: then a taskbar left
-/// hidden by the last run stays hidden for it, instead of blinking back first.
+/// Whether PixelPerch will take over hiding Windows' taskbar: then a taskbar
+/// left hidden by the last run stays hidden instead of blinking back first.
 pub fn takes_over(t: &TaskbarCfg) -> bool {
-    mode_of(t) == Some(Mode::Real)
+    !t.preview && (t.enabled || t.hide_windows_only)
+}
+
+fn needs_tray(cfg: &Config) -> bool {
+    cfg.taskbar.enabled || cfg.taskbar.preview || (cfg.dock.tray && cfg.panels.iter().any(|p| p.eq_ignore_ascii_case("dock")))
 }
 
 fn mode_of(t: &TaskbarCfg) -> Option<Mode> {
@@ -213,6 +218,8 @@ enum Deferred {
     Tray,
     /// Explorer made a taskbar (it restarted), or changed the work area.
     Explorer,
+    /// Explorer broadcast `TaskbarCreated` (for HideOnly and shared tray).
+    ExplorerCreated,
     /// Every notification Windows holds.
     Notifications(Vec<NotifItem>),
     /// Win and a digit (the app, and whether for a new window).
@@ -229,8 +236,71 @@ enum Deferred {
     Frame(isize),
 }
 
+/// Lightweight mode that hides Windows' taskbar without creating any dock
+/// windows, GPU surfaces, animations, or dock polling timers.
+struct HideOnly {
+    marker: Option<Marker>,
+    keeper: Option<explorer::Keeper>,
+    watchdog: Option<Watchdog>,
+    explorer: Option<isize>,
+    work_guard: workarea::Guard,
+    tx: EventSender,
+}
+
+impl HideOnly {
+    fn start(tx: &EventSender) -> HideOnly {
+        let watchdog = watchdog::spawn().map_err(|e| log::debug(&format!("taskbar: {e}"))).ok();
+        let marker = explorer::hide().map_err(|e| log::debug(&format!("taskbar: {e}"))).ok();
+        let keeper = marker.and_then(|_| explorer::Keeper::start());
+        let explorer = explorer::explorer_main_tray().map(|t| t.0 as isize);
+        let mut work_guard = workarea::Guard::default();
+        workarea::keep(&explorer::hidden_tray_rects(), &[], &[], &mut work_guard, buttons::now_ms());
+        tx.send(AppEvent::WorkArea);
+        HideOnly { marker, keeper, watchdog, explorer, work_guard, tx: tx.clone() }
+    }
+
+    fn on_foreground(&mut self) {
+        explorer::rehide();
+        tray_ensure_first();
+        self.check_explorer();
+    }
+
+    fn on_displays_changed(&mut self) {
+        explorer::rehide();
+        workarea::keep(&explorer::hidden_tray_rects(), &[], &[], &mut self.work_guard, buttons::now_ms());
+    }
+
+    fn check_explorer(&mut self) {
+        let now = explorer::explorer_main_tray().map(|t| t.0 as isize);
+        if now.is_some() && now != self.explorer {
+            log::debug("taskbar: Explorer restarted (hide-only)");
+            self.explorer = now;
+            let hidden = explorer::hide().map_err(|e| log::debug(&format!("taskbar: {e}"))).ok();
+            self.keeper = hidden.and_then(|_| explorer::Keeper::start());
+            tray_ensure_first();
+            tray_adopt_missing_later();
+        }
+        workarea::keep(&explorer::hidden_tray_rects(), &[], &[], &mut self.work_guard, buttons::now_ms());
+    }
+}
+
+impl Drop for HideOnly {
+    fn drop(&mut self) {
+        self.keeper = None;
+        if let Some(m) = self.marker.take().or_else(explorer::read_marker) {
+            explorer::restore(&m, &[]);
+        }
+        self.watchdog = None;
+        self.tx.send(AppEvent::WorkArea);
+    }
+}
+
 thread_local! {
     static HOST: RefCell<Option<Host>> = const { RefCell::new(None) };
+    static HIDE_ONLY: RefCell<Option<HideOnly>> = const { RefCell::new(None) };
+    /// Shared notification-area receiver used by both the bottom dock and the
+    /// island's Taskbar tab so there is only ever one `Shell_TrayWnd` window.
+    static SHARED_TRAY: RefCell<Option<tray::host::TrayHost>> = const { RefCell::new(None) };
     /// True while the host runs; see the module notes.
     static BUSY: Cell<bool> = const { Cell::new(false) };
     static QUEUE: RefCell<VecDeque<Deferred>> = const { RefCell::new(VecDeque::new()) };
@@ -363,8 +433,6 @@ struct Host {
     tray_menu: Option<u64>,
     /// Closed flyouts still fading out.
     fading: Vec<flyout::Flyout>,
-    /// Receives apps' tray icons while ours replaces Windows' bar.
-    tray: Option<tray::host::TrayHost>,
     tray_view: traybar::TrayView,
     /// The label naming what the pointer rests on.
     tip: tip::Tip,
@@ -411,7 +479,7 @@ fn enter<R>(f: impl FnOnce(&mut Option<Host>) -> R) -> Option<R> {
     }
     BUSY.set(true);
     let r = HOST.with_borrow_mut(f);
-    ENABLED.set(HOST.with_borrow(|h| h.as_ref().is_some_and(|h| h.mode == Mode::Real)));
+    ENABLED.set(HOST.with_borrow(|h| h.as_ref().is_some_and(|h| h.mode == Mode::Real)) || HIDE_ONLY.with_borrow(|h| h.is_some()));
     BUSY.set(false);
     while let Some(job) = QUEUE.with_borrow_mut(|q| q.pop_front()) {
         run(job);
@@ -426,9 +494,28 @@ fn run(job: Deferred) {
     }
     enter(|slot| match job {
         Deferred::Sync(cfg, dev, tx) => sync_slot(slot, &cfg, &dev, &tx),
-        Deferred::Foreground => slot.iter_mut().for_each(Host::on_foreground),
-        Deferred::Displays => slot.iter_mut().for_each(Host::on_displays_changed),
-        Deferred::Shutdown => drop(slot.take()),
+        Deferred::Foreground => {
+            slot.iter_mut().for_each(Host::on_foreground);
+            HIDE_ONLY.with_borrow_mut(|h| {
+                if let Some(h) = h.as_mut() {
+                    h.on_foreground();
+                }
+            });
+        }
+        Deferred::Displays => {
+            slot.iter_mut().for_each(Host::on_displays_changed);
+            HIDE_ONLY.with_borrow_mut(|h| {
+                if let Some(h) = h.as_mut() {
+                    h.on_displays_changed();
+                }
+            });
+        }
+        Deferred::Shutdown => {
+            // Release our tray window before restoring Windows' bar.
+            drop(SHARED_TRAY.with_borrow_mut(|t| t.take()));
+            drop(slot.take());
+            drop(HIDE_ONLY.with_borrow_mut(|h| h.take()));
+        }
         Deferred::Clock => slot.iter_mut().for_each(Host::tick),
         Deferred::AnimDone(key) => slot.iter_mut().for_each(|h| h.on_anim_done(key)),
         Deferred::Battery => slot.iter_mut().for_each(Host::refresh_battery),
@@ -445,7 +532,26 @@ fn run(job: Deferred) {
         }
         Deferred::Close(w) => slot.iter_mut().for_each(|h| h.on_close(w)),
         Deferred::Tray => slot.iter_mut().for_each(Host::on_tray_changed),
-        Deferred::Explorer => slot.iter_mut().for_each(Host::check_explorer),
+        Deferred::Explorer => {
+            slot.iter_mut().for_each(Host::check_explorer);
+            HIDE_ONLY.with_borrow_mut(|h| {
+                if let Some(h) = h.as_mut() {
+                    h.check_explorer();
+                }
+            });
+        }
+        Deferred::ExplorerCreated => {
+            slot.iter_mut().for_each(Host::check_explorer);
+            HIDE_ONLY.with_borrow_mut(|h| {
+                if let Some(h) = h.as_mut() {
+                    h.check_explorer();
+                }
+            });
+            if slot.is_none() && tray_exists() {
+                tray_ensure_first();
+                tray_adopt_missing_later();
+            }
+        }
         Deferred::Notifications(all) => slot.iter_mut().for_each(|h| h.on_notifications(&all)),
         Deferred::Number(n, new) => slot.iter_mut().for_each(|h| h.on_number(n, new)),
         Deferred::Pins => slot.iter_mut().for_each(Host::on_windows_pins),
@@ -471,27 +577,169 @@ fn run(job: Deferred) {
     });
 }
 
-/// Starts, changes or stops the taskbar to match `cfg.taskbar`.
+/// Shared tray-host helpers so `Host` and `DockPanel` share one receiver.
+pub(super) fn tray_exists() -> bool {
+    SHARED_TRAY.with_borrow(|t| t.is_some())
+}
+
+pub(super) fn tray_snapshot() -> Vec<tray::host::Icon> {
+    SHARED_TRAY.with_borrow(|t| t.as_ref().map_or_else(Vec::new, tray::host::TrayHost::snapshot))
+}
+
+pub(super) fn tray_set_rects(rects: Vec<(tray::parse::TrayId, RectI)>) {
+    SHARED_TRAY.with_borrow(|t| {
+        if let Some(h) = t.as_ref() {
+            h.set_rects(rects);
+        }
+    });
+}
+
+pub(super) fn tray_is_silent(id: tray::parse::TrayId) -> bool {
+    SHARED_TRAY.with_borrow(|t| t.as_ref().is_some_and(|h| h.is_silent(id)))
+}
+
+pub(super) fn tray_ask_silent() {
+    SHARED_TRAY.with_borrow(|t| {
+        if let Some(h) = t.as_ref() {
+            h.ask_silent();
+        }
+    });
+}
+
+pub(super) fn tray_remove_window(hwnd: u32) -> bool {
+    SHARED_TRAY.with_borrow(|t| t.as_ref().is_some_and(|h| h.remove_window(hwnd)))
+}
+
+pub(super) fn tray_remove_dead() -> bool {
+    SHARED_TRAY.with_borrow(|t| t.as_ref().is_some_and(|h| h.remove_dead()))
+}
+
+pub(super) fn tray_ensure_first() -> bool {
+    SHARED_TRAY.with_borrow(|t| t.as_ref().is_some_and(|h| h.ensure_first()))
+}
+
+pub(super) fn tray_adopt_missing_later() {
+    SHARED_TRAY.with_borrow(|t| {
+        if let Some(h) = t.as_ref() {
+            h.adopt_missing_later();
+        }
+    });
+}
+
+pub(super) fn tray_set_frame(r: RectI) {
+    SHARED_TRAY.with_borrow(|t| {
+        if let Some(h) = t.as_ref() {
+            h.set_frame(r);
+        }
+    });
+}
+
+fn tray_hwnd() -> Option<HWND> {
+    SHARED_TRAY.with_borrow(|t| t.as_ref().map(tray::host::TrayHost::hwnd))
+}
+
+fn tray_aside<R>(ask: impl FnOnce() -> R) -> R {
+    use windows::Win32::UI::WindowsAndMessaging::{HWND_BOTTOM, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos};
+    let hwnd = tray_hwnd();
+    if let Some(h) = hwnd {
+        unsafe {
+            let _ = SetWindowPos(h, Some(HWND_BOTTOM), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+    }
+    let answer = ask();
+    if hwnd.is_some() {
+        tray_ensure_first();
+    }
+    answer
+}
+
+fn default_tray_frame() -> Option<RectI> {
+    let mons = monitors::enumerate();
+    let m = mons.iter().find(|m| m.primary).or(mons.first())?;
+    Some(RectI { left: m.rect.left, top: m.rect.top, right: m.rect.right, bottom: m.rect.top + 36 })
+}
+
+fn sync_tray(cfg: &Config, tx: &EventSender, frame: Option<RectI>) {
+    if !needs_tray(cfg) {
+        drop(SHARED_TRAY.with_borrow_mut(|t| t.take()));
+        return;
+    }
+    let started = if tray_exists() {
+        if let Some(r) = frame {
+            tray_set_frame(r);
+        }
+        false
+    } else {
+        match tray::host::TrayHost::start(tx.clone()) {
+            Ok(t) => {
+                if let Some(r) = frame.or_else(default_tray_frame) {
+                    t.set_frame(r);
+                }
+                SHARED_TRAY.with_borrow_mut(|slot| *slot = Some(t));
+                true
+            }
+            Err(e) => {
+                log::debug(&format!("taskbar: no tray icons: {e}"));
+                false
+            }
+        }
+    };
+    if started {
+        unsafe {
+            let _ = PostMessageW(Some(HWND_BROADCAST), CREATED_MSG.with(|m| *m), WPARAM(0), LPARAM(0));
+        }
+        tray_adopt_missing_later();
+    }
+}
+
+/// Starts, changes or stops the taskbar (and shared tray) to match `cfg`.
 pub fn sync(cfg: &Config, dev: &RenderDevice, tx: &EventSender) {
     run(Deferred::Sync(Box::new(cfg.clone()), dev.clone(), tx.clone()));
 }
 
+/// Explorer recreated its taskbar (`TaskbarCreated`).
+pub fn on_explorer_created() {
+    run(Deferred::ExplorerCreated);
+}
+
 fn sync_slot(slot: &mut Option<Host>, cfg: &Config, dev: &RenderDevice, tx: &EventSender) {
     let want = mode_of(&cfg.taskbar);
+    if !needs_tray(cfg) {
+        drop(SHARED_TRAY.with_borrow_mut(|t| t.take()));
+    }
     if let Some(h) = slot.as_mut()
         && Some(h.mode) == want
     {
+        drop(HIDE_ONLY.with_borrow_mut(|h| h.take()));
         let pins_changed = h.cfg.pinned != cfg.taskbar.pinned;
         // A change to the bars themselves only makes them again, in place:
         // taking the host down would give Windows' bar back for a moment.
         if same_bars(&h.cfg, &cfg.taskbar) || h.remake_bars(cfg) {
+            sync_tray(cfg, tx, h.primary_bar_rect());
             sync_in_place(h, cfg, pins_changed);
             return;
         }
     }
     // Dropping the old host takes its bars down and gives Windows' bar back.
     drop(slot.take());
-    *slot = want.and_then(|mode| Host::start(mode, cfg, dev, tx));
+    if let Some(mode) = want {
+        drop(HIDE_ONLY.with_borrow_mut(|h| h.take()));
+        sync_tray(cfg, tx, None);
+        *slot = Host::start(mode, cfg, dev, tx);
+        if let Some(h) = slot.as_ref() {
+            h.place_tray();
+        }
+    } else if cfg.taskbar.hide_windows_only {
+        sync_tray(cfg, tx, None);
+        HIDE_ONLY.with_borrow_mut(|h| {
+            if h.is_none() {
+                *h = Some(HideOnly::start(tx));
+            }
+        });
+    } else {
+        drop(HIDE_ONLY.with_borrow_mut(|h| h.take()));
+        sync_tray(cfg, tx, None);
+    }
 }
 
 /// Applies a changed config to a running host whose bars are in place.
@@ -582,10 +830,9 @@ pub fn enabled() -> bool {
 pub use ontop::is_topmost;
 pub use traybar::{TrayChoice, same_program};
 
-/// The icons by the clock, as the dock has them now (on the UI thread).
+/// The icons by the clock, as the shared tray host has them now (on the UI thread).
 pub fn tray_apps() -> traybar::TrayApps {
-    let all = HOST.with(|h| h.try_borrow().ok().and_then(|h| h.as_ref()?.tray.as_ref().map(tray::host::TrayHost::snapshot)));
-    traybar::TrayApps::new(all.unwrap_or_default())
+    traybar::TrayApps::new(tray_snapshot())
 }
 
 /// The icons Settings lists to be kept on the dock or under "^" (on the UI
@@ -735,7 +982,6 @@ impl Host {
             last_close: None,
             tray_menu: None,
             fading: Vec::new(),
-            tray: None,
             tray_view: traybar::TrayView::default(),
             tip: tip::Tip::default(),
             peek: None,
@@ -778,9 +1024,8 @@ impl Host {
         }
         h.tasks.set_active(winwatch::foreground());
         log::debug(&format!("taskbar: watching windows, {} buttons", h.tasks.groups().len()));
-        // A preview shows the real icons too: everything still reaches
-        // Windows' own bar.
-        h.start_tray();
+        // Refresh from the shared tray host (already started by sync_slot when needed).
+        h.refresh_tray();
         NOTES.with_borrow(|n| h.badges.update(n));
         h.redraw_all();
         h.refresh_hiding();
@@ -791,29 +1036,14 @@ impl Host {
         Some(h)
     }
 
-    /// Starts receiving tray icons, then asks running apps to add theirs
-    /// again (as when Explorer restarts).
-    fn start_tray(&mut self) {
-        match tray::host::TrayHost::start(self.tx.clone()) {
-            Ok(t) => {
-                self.tray = Some(t);
-                self.place_tray();
-                unsafe {
-                    let _ = PostMessageW(Some(HWND_BROADCAST), CREATED_MSG.with(|m| *m), WPARAM(0), LPARAM(0));
-                }
-                if let Some(t) = &self.tray {
-                    t.adopt_missing_later();
-                }
-            }
-            Err(e) => log::debug(&format!("taskbar: no tray icons: {e}")),
-        }
+    fn primary_bar_rect(&self) -> Option<RectI> {
+        self.bars.iter().find(|b| b.monitor.primary).or(self.bars.first()).map(|b| b.rect)
     }
 
     /// Our tray window stands where the primary monitor's bar is.
     fn place_tray(&self) {
-        let primary = self.bars.iter().find(|b| b.monitor.primary).or(self.bars.first());
-        if let (Some(t), Some(b)) = (&self.tray, primary) {
-            t.set_frame(b.rect);
+        if let Some(r) = self.primary_bar_rect() {
+            tray_set_frame(r);
         }
     }
 
@@ -892,9 +1122,10 @@ impl Host {
         let news = self.bars.iter().any(|b| appbar::step(b.appbar, wanted(b)) != appbar::Step::Nothing);
         let bars = &mut self.bars;
         let mut ask = || bars.iter_mut().for_each(|b| b.appbar = appbar::apply(b.hwnd, b.side, b.appbar, wanted(b)));
-        match self.tray.as_ref().filter(|_| news) {
-            Some(tray) => tray.aside(ask),
-            None => ask(),
+        if news && tray_exists() {
+            tray_aside(ask);
+        } else {
+            ask();
         }
         let ours: Vec<RectI> = self.bars.iter().filter_map(|b| b.appbar).collect();
         let here: Vec<RectI> = self.bars.iter().filter(|b| stays && b.appbar.is_none()).map(|b| b.area).collect();
@@ -936,9 +1167,9 @@ impl Host {
                 let hidden = explorer::hide().map_err(|e| log::debug(&format!("taskbar: {e}"))).ok();
                 self.keeper = hidden.and_then(|_| explorer::Keeper::start());
             }
-            if let Some(t) = &self.tray {
-                t.ensure_first();
-                t.adopt_missing_later();
+            if tray_exists() {
+                tray_ensure_first();
+                tray_adopt_missing_later();
             }
             if let Some(b) = self.bars.first() {
                 unsafe {
@@ -978,9 +1209,7 @@ impl Host {
         if self.mode == Mode::Real {
             explorer::rehide();
         }
-        if let Some(t) = &self.tray {
-            t.ensure_first();
-        }
+        tray_ensure_first();
         self.keep_space();
     }
 
@@ -1149,7 +1378,7 @@ impl Host {
             explorer::rehide();
         }
         self.keep_ordinary();
-        if self.tray.as_ref().is_some_and(|t| t.ensure_first()) {
+        if tray_ensure_first() {
             self.bars.iter_mut().for_each(Bar::raise_again);
         }
         self.check_explorer();
@@ -1712,11 +1941,7 @@ impl Host {
         };
         let dispatch = shortcuts::plan(ui, front_kind, was_open, open_now, crate::winver::is_11());
         let at = (self.bars[bar].rect.left, self.bars[bar].rect.top);
-        let tray = self.tray.as_ref();
-        shortcuts::execute(dispatch, &mut self.handoff, at, || match tray {
-            Some(t) => t.aside(shortcuts::toggle_desktop),
-            None => shortcuts::toggle_desktop(),
-        });
+        shortcuts::execute(dispatch, &mut self.handoff, at, || tray_aside(shortcuts::toggle_desktop));
     }
 
     /// The window of the open menu or list, if any.
@@ -1824,8 +2049,6 @@ impl Drop for Host {
     fn drop(&mut self) {
         numkeys::want(false, false);
         self.number_keys = None;
-        // Apps' icons go back to Windows' bar alone before it returns.
-        self.tray = None;
         self.tip.hide();
         self.peek = None;
         self.flyout = None;
@@ -1917,7 +2140,9 @@ mod tests {
     #[test]
     fn only_a_real_dock_takes_over_at_startup() {
         assert!(takes_over(&TaskbarCfg { enabled: true, ..TaskbarCfg::default() }));
+        assert!(takes_over(&TaskbarCfg { hide_windows_only: true, ..TaskbarCfg::default() }));
         assert!(!takes_over(&TaskbarCfg { enabled: true, preview: true, ..TaskbarCfg::default() }));
+        assert!(!takes_over(&TaskbarCfg { hide_windows_only: true, preview: true, ..TaskbarCfg::default() }));
         assert!(!takes_over(&TaskbarCfg::default()));
     }
 
