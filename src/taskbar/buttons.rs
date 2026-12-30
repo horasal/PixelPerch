@@ -1281,7 +1281,9 @@ impl Host {
     /// Whether `h` is one of our own windows (their activation isn't a
     /// window change for the dock).
     pub(super) fn is_ours(&self, h: isize) -> bool {
-        self.bars.iter().any(|b| b.hwnd.0 as isize == h)
+        let overlay = self.tx.hwnd().0 as isize;
+        (overlay != 0 && overlay == h)
+            || self.bars.iter().any(|b| b.hwnd.0 as isize == h)
             || self.peek.as_ref().is_some_and(|p| p.hwnd.0 as isize == h)
             || self.flyout.as_ref().is_some_and(|f| f.flyout.hwnd.0 as isize == h)
             || self.fading.iter().any(|f| f.hwnd.0 as isize == h)

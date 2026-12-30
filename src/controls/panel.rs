@@ -591,6 +591,10 @@ impl ControlsPanel {
         true
     }
 
+    fn accepts_state(&self, s: &ControlsState) -> bool {
+        self.service.as_ref().is_some_and(|v| s.generation == v.generation() && !v.is_old(s))
+    }
+
     fn draw_volume(&self, p: &mut Painter, r: RectF, st: &ControlsState, hits: &mut Vec<HitRegion>) {
         let theme = p.theme.clone();
         card(p, r);
@@ -1354,7 +1358,7 @@ impl Panel for ControlsPanel {
     fn on_event(&mut self, e: &AppEvent, _ctx: &mut Ctx) -> bool {
         match e {
             AppEvent::Controls(s) => {
-                if self.service.as_ref().is_some_and(|v| v.is_old(s)) {
+                if !self.accepts_state(s) {
                     return false;
                 }
                 self.pending = None;
@@ -1800,5 +1804,19 @@ mod tests {
         let (left, right) = tile_label_rects(r, 50.0, 120.0).unwrap();
         assert_eq!(left.w, 0.0);
         assert_eq!((right.x, right.w), (10.0, 88.0));
+    }
+
+    #[test]
+    fn closed_or_stale_controls_states_are_rejected() {
+        let mut p = ControlsPanel::new();
+        assert!(!p.accepts_state(&ControlsState { generation: 0, ..Default::default() }));
+        let (tx, _rx) = crate::events::EventSender::new(windows::Win32::Foundation::HWND::default());
+        let svc = Service::start(tx);
+        let generation = svc.generation();
+        p.service = Some(svc);
+        assert!(!p.accepts_state(&ControlsState { generation: generation.wrapping_sub(1), ..Default::default() }));
+        assert!(p.accepts_state(&ControlsState { generation, ..Default::default() }));
+        p.service = None;
+        assert!(!p.accepts_state(&ControlsState { generation, ..Default::default() }));
     }
 }

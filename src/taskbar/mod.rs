@@ -359,6 +359,7 @@ struct Host {
     windows_side: Option<Side>,
     cfg: TaskbarCfg,
     theme: Theme,
+    blur: bool,
     dev: RenderDevice,
     tx: EventSender,
     text: TextCache,
@@ -714,9 +715,14 @@ fn sync_slot(slot: &mut Option<Host>, cfg: &Config, dev: &RenderDevice, tx: &Eve
         let pins_changed = h.cfg.pinned != cfg.taskbar.pinned;
         // A change to the bars themselves only makes them again, in place:
         // taking the host down would give Windows' bar back for a moment.
-        if same_bars(&h.cfg, &cfg.taskbar) || h.remake_bars(cfg) {
+        if same_bars(&h.cfg, &cfg.taskbar) {
             sync_tray(cfg, tx, h.primary_bar_rect());
-            sync_in_place(h, cfg, pins_changed);
+            sync_in_place(h, cfg, pins_changed, false);
+            return;
+        }
+        if h.remake_bars(cfg) {
+            sync_tray(cfg, tx, h.primary_bar_rect());
+            sync_in_place(h, cfg, pins_changed, true);
             return;
         }
     }
@@ -742,8 +748,28 @@ fn sync_slot(slot: &mut Option<Host>, cfg: &Config, dev: &RenderDevice, tx: &Eve
     }
 }
 
+fn sync_unchanged(
+    cur_cfg: &TaskbarCfg,
+    cur_theme: &Theme,
+    cur_blur: bool,
+    cur_whole: &Config,
+    next: &Config,
+    next_blur: bool,
+) -> bool {
+    cur_cfg == &next.taskbar
+        && cur_theme == next.active_theme()
+        && cur_blur == next_blur
+        && cur_whole.general.language == next.general.language
+        && cur_whole.search == next.search
+}
+
 /// Applies a changed config to a running host whose bars are in place.
-fn sync_in_place(h: &mut Host, cfg: &Config, pins_changed: bool) {
+fn sync_in_place(h: &mut Host, cfg: &Config, pins_changed: bool, remade: bool) {
+    let blur = crate::render::blur_behind();
+    if !remade && !pins_changed && sync_unchanged(&h.cfg, &h.theme, h.blur, &h.whole, cfg, blur) {
+        h.whole = cfg.clone();
+        return;
+    }
     h.cfg = cfg.taskbar.clone();
     h.whole = cfg.clone();
     if let Some(l) = &mut h.launcher {
@@ -942,7 +968,8 @@ impl Host {
             windows_side,
             cfg: cfg.taskbar.clone(),
             theme: cfg.active_theme().clone(),
-            dev: dev.clone(),
+            blur: crate::render::blur_behind(),
+            dev: dev.apart(),
             tx: tx.clone(),
             text: TextCache::default(),
             bars: Vec::new(),
@@ -1214,7 +1241,12 @@ impl Host {
     }
 
     fn set_theme(&mut self, t: &Theme) {
+        let blur = crate::render::blur_behind();
+        if self.theme == *t && self.blur == blur {
+            return;
+        }
         self.theme = t.clone();
+        self.blur = blur;
         for b in &mut self.bars {
             if let Err(e) = b.visual.set_theme(t) {
                 log::debug(&format!("taskbar theme failed: {e}"));
@@ -2218,5 +2250,32 @@ mod tests {
         assert!(!same_bars(&base, &TaskbarCfg { edge: crate::config::BarEdge::Left, ..base.clone() }));
         // Turning auto-hide on or off moves windows, not the docks.
         assert!(same_bars(&base, &TaskbarCfg { autohide: false, ..base.clone() }));
+    }
+
+    #[test]
+    fn sync_skips_when_only_unrelated_config_changes() {
+        let base = Config::default();
+        let theme = base.active_theme().clone();
+        let mut panels_only = base.clone();
+        panels_only.panels.reverse();
+        assert!(sync_unchanged(&base.taskbar, &theme, true, &base, &panels_only, true));
+
+        let mut tb = base.clone();
+        tb.taskbar.clock = !tb.taskbar.clock;
+        assert!(!sync_unchanged(&base.taskbar, &theme, true, &base, &tb, true));
+
+        assert!(!sync_unchanged(&base.taskbar, &theme, true, &base, &base, false));
+
+        let mut lang = base.clone();
+        lang.general.language = "ja".into();
+        assert!(!sync_unchanged(&base.taskbar, &theme, true, &base, &lang, true));
+
+        let mut search = base.clone();
+        search.search.new_window.push("notepad.exe".into());
+        assert!(!sync_unchanged(&base.taskbar, &theme, true, &base, &search, true));
+
+        let mut themed = base.clone();
+        themed.theme = "black".into();
+        assert!(!sync_unchanged(&base.taskbar, &theme, true, &base, &themed, true));
     }
 }

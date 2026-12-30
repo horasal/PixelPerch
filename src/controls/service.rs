@@ -5,6 +5,7 @@
 use std::cell::Cell;
 use std::mem::discriminant;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
@@ -72,6 +73,7 @@ pub enum DetailKind {
 /// Everything the tab shows. `None` means the PC doesn't have that control.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ControlsState {
+    pub generation: u64,
     pub volume: Option<(f32, bool)>,
     pub outputs: Vec<Output>,
     /// The apps playing sound, each with its own level.
@@ -156,25 +158,42 @@ const SWITCH_MS: u64 = 3000;
 const LOOK_MS: u64 = 100;
 /// An open Wi-Fi list rescans this often (a scan takes a few seconds).
 const RESCAN_SECS: u64 = 10;
+/// Wait briefly before querying devices so rapid tab switching does nothing.
+const SETTLE: Duration = Duration::from_millis(120);
+
+static GENERATION: AtomicU64 = AtomicU64::new(0);
+
+fn is_alive(stop: &AtomicBool, generation: u64) -> bool {
+    !stop.load(Ordering::Acquire) && GENERATION.load(Ordering::Acquire) == generation
+}
 
 pub struct Service {
     cmd: Sender<ControlAction>,
     sent: Cell<u64>,
+    generation: u64,
+    stop: Arc<AtomicBool>,
 }
 
 impl Service {
     pub fn start(tx: EventSender) -> Service {
+        let generation = GENERATION.fetch_add(1, Ordering::AcqRel) + 1;
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = stop.clone();
         let (cmd, rx) = channel();
         let spawned = std::thread::Builder::new().name("controls".into()).spawn(move || {
             unsafe {
                 let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
             }
-            run(&tx, &rx);
+            run(&tx, &rx, generation, &stop_bg);
         });
         if let Err(e) = spawned {
             log::debug(&format!("controls thread failed to start: {e}"));
         }
-        Service { cmd, sent: Cell::new(0) }
+        Service { cmd, sent: Cell::new(0), generation, stop }
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation
     }
 
     pub fn act(&self, a: ControlAction) {
@@ -186,6 +205,13 @@ impl Service {
     /// `s` is from before the last click: a newer one is on its way.
     pub fn is_old(&self, s: &ControlsState) -> bool {
         s.answered < self.sent.get()
+    }
+}
+
+impl Drop for Service {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        let _ = GENERATION.compare_exchange(self.generation, self.generation.wrapping_add(1), Ordering::AcqRel, Ordering::Acquire);
     }
 }
 
@@ -375,7 +401,26 @@ impl List {
 }
 
 /// Runs until the panel drops its `Service` (the channel disconnects).
-fn run(tx: &EventSender, rx: &Receiver<ControlAction>) {
+fn run(tx: &EventSender, rx: &Receiver<ControlAction>, generation: u64, stop: &AtomicBool) {
+    let mut early = Vec::new();
+    let until = Instant::now() + SETTLE;
+    loop {
+        if !is_alive(stop, generation) {
+            return;
+        }
+        let wait = until.saturating_duration_since(Instant::now());
+        if wait.is_zero() {
+            break;
+        }
+        match rx.recv_timeout(wait) {
+            Ok(a) => early.push(a),
+            Err(RecvTimeoutError::Disconnected) => return,
+            Err(RecvTimeoutError::Timeout) => break,
+        }
+    }
+    if !is_alive(stop, generation) {
+        return;
+    }
     let mut d = Devices {
         audio: Audio::new().ok(),
         display: Display::new(),
@@ -400,39 +445,78 @@ fn run(tx: &EventSender, rx: &Receiver<ControlAction>) {
         bt_busy: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         known: Vec::new(),
     };
+    if !is_alive(stop, generation) {
+        return;
+    }
     d.brightness = d.display.brightness();
-    let mut answered = 0;
-    let mut last = read(&mut d, answered, None);
+    let mut answered = early.len() as u64;
+    let mut error = None;
+    for a in coalesce(early) {
+        if !is_alive(stop, generation) {
+            return;
+        }
+        if let Err(e) = apply(&mut d, &a) {
+            log::debug(&format!("control {a:?} failed: {e}"));
+            error = Some(e);
+        }
+    }
+    if !is_alive(stop, generation) {
+        return;
+    }
+    let mut last = read(&mut d, generation, answered, error);
+    if !is_alive(stop, generation) {
+        return;
+    }
     tx.send(AppEvent::Controls(last.clone()));
     loop {
+        if !is_alive(stop, generation) {
+            return;
+        }
         let wait = if d.asked.is_some() { WAITING_MS } else { REFRESH_MS };
         let first = match rx.recv_timeout(Duration::from_millis(wait)) {
             Ok(a) => a,
             Err(RecvTimeoutError::Disconnected) => return,
             Err(RecvTimeoutError::Timeout) => {
+                if !is_alive(stop, generation) {
+                    return;
+                }
                 d.display.follow_monitors();
                 d.brightness = d.display.brightness().or_else(|| d.display.look_again()).or(d.brightness);
                 d.refresh_list(false);
-                let now = read(&mut d, answered, None);
-                if now != last {
+                if !is_alive(stop, generation) {
+                    return;
+                }
+                let now = read(&mut d, generation, answered, None);
+                if now != last && is_alive(stop, generation) {
                     tx.send(AppEvent::Controls(now.clone()));
                     last = now;
                 }
                 continue;
             }
         };
+        if !is_alive(stop, generation) {
+            return;
+        }
         let mut batch = vec![first];
         batch.extend(rx.try_iter());
         answered += batch.len() as u64;
         let mut error = None;
         for a in coalesce(batch) {
+            if !is_alive(stop, generation) {
+                return;
+            }
             if let Err(e) = apply(&mut d, &a) {
                 log::debug(&format!("control {a:?} failed: {e}"));
                 error = Some(e);
             }
         }
-        last = read(&mut d, answered, error);
-        tx.send(AppEvent::Controls(last.clone()));
+        if !is_alive(stop, generation) {
+            return;
+        }
+        last = read(&mut d, generation, answered, error);
+        if is_alive(stop, generation) {
+            tx.send(AppEvent::Controls(last.clone()));
+        }
     }
 }
 
@@ -573,9 +657,10 @@ fn until(name: &str, on: bool, state: impl Fn() -> Option<bool>) -> Result<(), S
     Ok(())
 }
 
-fn read(d: &mut Devices, answered: u64, error: Option<String>) -> ControlsState {
+fn read(d: &mut Devices, generation: u64, answered: u64, error: Option<String>) -> ControlsState {
     let (wifi, bluetooth) = d.radios.states();
     ControlsState {
+        generation,
         volume: d.audio.as_ref().and_then(|a| a.volume()),
         outputs: d.audio.as_ref().map(|a| a.list_outputs()).unwrap_or_default(),
         apps: d.audio.as_ref().map(|a| a.apps()).unwrap_or_default(),
@@ -742,7 +827,7 @@ mod tests {
     #[test]
     fn a_state_from_before_the_last_click_is_old() {
         let (cmd, _rx) = channel();
-        let s = Service { cmd, sent: Cell::new(0) };
+        let s = Service { cmd, sent: Cell::new(0), generation: 1, stop: Arc::new(AtomicBool::new(false)) };
         let state = |answered| ControlsState { answered, ..Default::default() };
         assert!(!s.is_old(&state(0)));
         s.act(ControlAction::NightLight(true));

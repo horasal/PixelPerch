@@ -9,9 +9,10 @@ use std::cell::Cell;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Gdi::{CreateRectRgn, DeleteObject, SetWindowRgn};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Input::KeyboardAndMouse::GetCapture;
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, GWLP_USERDATA, GetWindowLongPtrW, IDC_ARROW, LoadCursorW,
-    DestroyWindow, ENDSESSION_CLOSEAPP, MA_NOACTIVATE, PostMessageW, PostQuitMessage, RegisterClassExW, SetWindowLongPtrW, WM_ACTIVATEAPP, WM_CLOSE, WM_DESTROY, WM_ENDSESSION, WM_MOUSEACTIVATE, WNDCLASSEXW,
+    DestroyWindow, ENDSESSION_CLOSEAPP, MA_NOACTIVATE, PostMessageW, PostQuitMessage, RegisterClassExW, SetWindowLongPtrW, WM_ACTIVATEAPP, WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY, WM_ENDSESSION, WM_MOUSEACTIVATE, WNDCLASSEXW,
     WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_EX_LAYERED, WS_EX_TRANSPARENT,
     GWL_EXSTYLE, LWA_ALPHA, SetLayeredWindowAttributes,
 };
@@ -28,6 +29,8 @@ thread_local! {
     static BUSY: Cell<bool> = const { Cell::new(false) };
     /// Events arrived while busy; drain them once the outer call returns.
     static PENDING_DRAIN: Cell<bool> = const { Cell::new(false) };
+    /// Capture was lost while busy (e.g. a COM/Win32 pump inside `handle_message`).
+    static PENDING_CAPTURE_LOST: Cell<bool> = const { Cell::new(false) };
     /// Each spring must finish even if a menu is open when it settles.
     static PENDING_ANIMATIONS: Cell<usize> = const { Cell::new(0) };
     /// Asked to quit while busy: destroying the window frees the `App`.
@@ -133,10 +136,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     PENDING_DRAIN.set(true);
                     return LRESULT(0);
                 }
+                if msg == WM_CAPTURECHANGED {
+                    PENDING_CAPTURE_LOST.set(true);
+                    return LRESULT(0);
+                }
             } else {
                 BUSY.set(true);
                 let handled = (*app).handle_message(msg, wparam, lparam);
-                while PENDING_DRAIN.get() || PENDING_ANIMATIONS.get() != 0 {
+                while PENDING_DRAIN.get() || PENDING_ANIMATIONS.get() != 0 || PENDING_CAPTURE_LOST.get() {
+                    if PENDING_CAPTURE_LOST.replace(false) && GetCapture() != hwnd {
+                        (*app).handle_message(WM_CAPTURECHANGED, WPARAM(0), LPARAM(0));
+                    }
                     if PENDING_DRAIN.replace(false) {
                         (*app).handle_message(WM_APP_EVENT, WPARAM(0), LPARAM(0));
                     }

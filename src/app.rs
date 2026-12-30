@@ -12,6 +12,7 @@ use std::sync::mpsc::Receiver;
 use windows::Foundation::Numerics::Vector2;
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::SystemInformation::GetTickCount64;
+use windows::Win32::System::SystemServices::MK_LBUTTON;
 use windows::Win32::UI::Input::Ime::{GCS_COMPSTR, GCS_RESULTSTR, IME_COMPOSITION_STRING, ISC_SHOWUICOMPOSITIONWINDOW, ImmGetCompositionStringW, ImmGetContext, ImmReleaseContext};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetCapture, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VIRTUAL_KEY, VK_BACK, VK_LWIN};
 use windows::Win32::UI::Shell::ShellExecuteW;
@@ -140,6 +141,8 @@ const IDLE_PAD: f32 = 8.0;
 const IDLE_MIN_SCALE: f32 = 0.82;
 /// Pointer travel (DIP) with the button down that turns a click into a drag.
 const DRAG_START_DIP: f32 = 6.0;
+/// Tabs are narrow when all panels are enabled; use a larger threshold to avoid accidental drags.
+const TAB_DRAG_START_DIP: f32 = 10.0;
 /// Live activity on the closed island: art at the left, bars at the right (DIP).
 const LIVE_ART: f32 = 22.0;
 const LIVE_BARS_W: f32 = 19.5;
@@ -164,6 +167,14 @@ const FADE_IN_DELAY_MS: i64 = 90;
 /// a frame more. Windows reports the end of a spring long after it seems to
 /// stand still, so waiting for that leaves the island empty for a while.
 const REVEAL_MS: u32 = FADE_OUT_MS as u32 + 16;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct TabDrag {
+    id: PanelId,
+    start_x: f32,
+    moved: bool,
+    reordered: bool,
+}
 
 pub struct App {
     pub cfg: ConfigHolder,
@@ -228,8 +239,8 @@ pub struct App {
     dragging: Option<(RectF, Action)>,
     /// Looks left before the re-check timer stops.
     recheck_looks: u32,
-    /// A tab pressed in the top row: which, where, and whether it has moved.
-    tab_drag: Option<(PanelId, f32, bool)>,
+    /// A tab pressed in the top row: which, where, and whether it moved/reordered.
+    tab_drag: Option<TabDrag>,
     /// Something that can be dragged out is pressed (DIP point): moving
     /// 6 DIP does this.
     press: Option<(f32, f32, Action)>,
@@ -448,21 +459,72 @@ fn draw_live_lines(p: &mut Painter, lines: &LiveTextLayout, theme: &crate::confi
     }
 }
 
+/// Whether the compact IME badge should be shown and polled at `size`.
+fn shows_ime(size: SizeClass, ime: bool) -> bool {
+    ime && matches!(size, SizeClass::Idle | SizeClass::Collapsed | SizeClass::Music)
+}
+
+fn ime_badge_width(p: &mut Painter, label: &str, scale: f32) -> f32 {
+    let tw = p.text_width(label, &TextStyle { size: IME_TEXT * scale, weight: 700, ..TextStyle::default() }).ceil();
+    (tw + 7.0 * scale).max(17.0 * scale)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_ime_badge(p: &mut Painter, x: f32, area_y: f32, area_h: f32, w: f32, label: &str, native: bool, theme: &crate::config::Theme, scale: f32) {
+    let bh = (16.0 * scale).min(area_h - 4.0).max(12.0);
+    let r = RectF { x, y: area_y + (area_h - bh) / 2.0, w, h: bh };
+    let radius = 4.5 * scale;
+    let (fill, stroke, text_color) = if native {
+        let a = theme.accent;
+        (crate::config::Rgba(a.0, a.1, a.2, 0x32), crate::config::Rgba(a.0, a.1, a.2, 0x99), a)
+    } else {
+        let t = theme.text;
+        (crate::config::Rgba(t.0, t.1, t.2, 0x18), crate::config::Rgba(t.0, t.1, t.2, 0x38), theme.subtext)
+    };
+    p.round_rect(r, radius, fill);
+    p.round_rect_stroke(r, radius, 1.0, stroke);
+    let st = TextStyle { size: IME_TEXT * scale, weight: 700, color: text_color, align: Align::Center, ..TextStyle::default() };
+    p.text(label, r, &st);
+}
+
+/// Reserves room on the right side of the live music text area for the IME badge.
+fn split_live_ime(area: RectF, ime_w: Option<f32>) -> (RectF, Option<RectF>) {
+    let Some(w) = ime_w else { return (area, None) };
+    let need = w + IME_GAP;
+    if area.w < need + 24.0 {
+        return (area, None);
+    }
+    let text_area = RectF { w: (area.w - need).max(0.0), ..area };
+    let badge_area = RectF { x: area.x + area.w - w, w, ..area };
+    (text_area, Some(badge_area))
+}
+
 /// The song on the closed island `full`.
-fn draw_live_title(p: &mut Painter, full: RectF, l: &crate::panels::Live, theme: &crate::config::Theme) {
+fn draw_live_title(p: &mut Painter, full: RectF, l: &crate::panels::Live, theme: &crate::config::Theme, ime: Option<(&str, bool)>) {
     let area = live_content_area(full, live_lyric(l).is_some());
-    draw_live_lines(p, &live_text_layout(area, l, None), theme);
+    let ime_w = ime.map(|(label, _)| ime_badge_width(p, label, 1.0));
+    let (text_area, badge_area) = split_live_ime(area, ime_w);
+    draw_live_lines(p, &live_text_layout(text_area, l, None), theme);
+    if let (Some((label, native)), Some(b)) = (ime, badge_area) {
+        draw_ime_badge(p, b.x, b.y, b.h, b.w, label, native, theme, 1.0);
+    }
 }
 
 /// The song with the time at its end, which takes the room it needs.
-fn draw_live_title_and_clock(p: &mut Painter, full: RectF, l: &crate::panels::Live, theme: &crate::config::Theme) {
+fn draw_live_title_and_clock(p: &mut Painter, full: RectF, l: &crate::panels::Live, theme: &crate::config::Theme, ime: Option<(&str, bool)>) {
     let has_lyric = live_lyric(l).is_some();
+    let area = live_content_area(full, has_lyric);
+    let ime_w = ime.map(|(label, _)| ime_badge_width(p, label, 1.0));
+    let (text_area, badge_area) = split_live_ime(area, ime_w);
     let time = clock::clock_text().0;
     let w = p.text_width(&time, &live_clock_font(has_lyric).style(theme)).ceil() + 1.0;
-    let lines = live_text_layout(live_content_area(full, has_lyric), l, Some(w));
+    let lines = live_text_layout(text_area, l, Some(w));
     draw_live_lines(p, &lines, theme);
     if let Some((rect, font)) = lines.clock {
         p.text(&time, rect, &font.style(theme));
+    }
+    if let (Some((label, native)), Some(b)) = (ime, badge_area) {
+        draw_ime_badge(p, b.x, b.y, b.h, b.w, label, native, theme, 1.0);
     }
 }
 
@@ -515,12 +577,8 @@ fn draw_idle(p: &mut Painter, area: RectF, theme: &crate::config::Theme, date: C
     let base_pad = IDLE_PAD * scale;
     let bold = TextStyle { size: base_text, weight: 600, color: theme.text, ..TextStyle::default() };
     let soft = TextStyle { size: base_text, color: soft_color, ..TextStyle::default() };
-    let ime_box_w = |p: &mut Painter, s: &str, sc: f32| {
-        let tw = p.text_width(s, &TextStyle { size: IME_TEXT * sc, weight: 700, ..TextStyle::default() }).ceil();
-        (tw + 7.0 * sc).max(17.0 * sc)
-    };
     let ime_mark = match ime {
-        Some((s, _)) => ime_box_w(p, s, scale) + IME_GAP * scale,
+        Some((s, _)) => ime_badge_width(p, s, scale) + IME_GAP * scale,
         None => 0.0,
     };
     let dot_mark = match &dot {
@@ -537,7 +595,7 @@ fn draw_idle(p: &mut Painter, area: RectF, theme: &crate::config::Theme, date: C
     let tw = width(p, &time, &bold);
     let (gap, dw) = if show_day { (base_gap * k, width(p, &day, &soft)) } else { (0.0, 0.0) };
     let (ime_gap, ime_w) = match ime {
-        Some((s, _)) => (IME_GAP * sc, ime_box_w(p, s, sc)),
+        Some((s, _)) => (IME_GAP * sc, ime_badge_width(p, s, sc)),
         None => (0.0, 0.0),
     };
     let total = tw + gap + dw + ime_gap + ime_w + dot_mark;
@@ -551,20 +609,7 @@ fn draw_idle(p: &mut Painter, area: RectF, theme: &crate::config::Theme, date: C
     }
     if let Some((label, native)) = ime {
         x += ime_gap;
-        let bh = (16.0 * sc).min(area.h - 4.0).max(12.0);
-        let r = RectF { x, y: area.y + (area.h - bh) / 2.0, w: ime_w, h: bh };
-        let radius = 4.5 * sc;
-        let (fill, stroke, text_color) = if native {
-            let a = theme.accent;
-            (crate::config::Rgba(a.0, a.1, a.2, 0x32), crate::config::Rgba(a.0, a.1, a.2, 0x99), a)
-        } else {
-            let t = theme.text;
-            (crate::config::Rgba(t.0, t.1, t.2, 0x18), crate::config::Rgba(t.0, t.1, t.2, 0x38), theme.subtext)
-        };
-        p.round_rect(r, radius, fill);
-        p.round_rect_stroke(r, radius, 1.0, stroke);
-        let st = TextStyle { size: IME_TEXT * sc, weight: 700, color: text_color, align: Align::Center, ..TextStyle::default() };
-        p.text(label, r, &st);
+        draw_ime_badge(p, x, area.y, area.h, ime_w, label, native, theme, sc);
         x += ime_w;
     }
     if let Some(d) = dot {
@@ -1385,7 +1430,7 @@ impl App {
         let clock_on = self.cfg.current.music.clock;
         let date = self.cfg.current.island.clock_date;
         let clock_scale = self.cfg.current.island.clock_scale();
-        let ime_badge = self.cfg.current.island.ime.then(|| self.ime_badge.as_ref().map(|(l, n)| (l.as_str(), *n))).flatten();
+        let ime_badge = shows_ime(size, self.cfg.current.island.ime).then(|| self.ime_badge.as_ref().map(|(l, n)| (l.as_str(), *n))).flatten();
         let panels = &mut self.panels;
         let mut hits = Vec::new();
         let mut shapes = Vec::new();
@@ -1428,13 +1473,21 @@ impl App {
                             None => p.icon('\u{E8D6}', r, 13.0, l.color),
                         }
                         match live_middle(size, clock_on) {
-                            LiveMiddle::Title => draw_live_title(p, full, l, &theme),
-                            LiveMiddle::TitleAndClock => draw_live_title_and_clock(p, full, l, &theme),
+                            LiveMiddle::Title => draw_live_title(p, full, l, &theme, ime_badge),
+                            LiveMiddle::TitleAndClock => draw_live_title_and_clock(p, full, l, &theme, ime_badge),
                             LiveMiddle::Clock => {
                                 let dot = panels.iter().find_map(|p| p.strip_indicator());
-                                draw_idle(p, live_title_area(full), &theme, date, dot, panels.iter().find_map(|p| p.countdown()), None, 1.0);
+                                draw_idle(p, live_title_area(full), &theme, date, dot, panels.iter().find_map(|p| p.countdown()), ime_badge, 1.0);
                             }
-                            LiveMiddle::Empty => {}
+                            LiveMiddle::Empty => {
+                                if let Some((label, native)) = ime_badge {
+                                    let slot = live_title_area(full);
+                                    let w = ime_badge_width(p, label, 1.0);
+                                    if slot.w >= w {
+                                        draw_ime_badge(p, slot.x + (slot.w - w) / 2.0, slot.y, slot.h, w, label, native, &theme, 1.0);
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -1443,7 +1496,17 @@ impl App {
                 SizeClass::Collapsed | SizeClass::Music => {
                     let indicators: Vec<_> = panels.iter().filter_map(|p| p.strip_indicator()).collect();
                     let widths: Vec<f32> = indicators.iter().map(|i| indicator_width(p, i, 16.0).max(16.0)).collect();
-                    let mut x = full.x + full.w - 14.0 - widths.iter().sum::<f32>();
+                    let ind_total: f32 = widths.iter().sum();
+                    let mut x = full.x + full.w - 14.0 - ind_total;
+                    if let Some((label, native)) = ime_badge {
+                        let w = ime_badge_width(p, label, 1.0);
+                        let bx = if indicators.is_empty() {
+                            full.x + (full.w - w) / 2.0
+                        } else {
+                            (x - IME_GAP - w).max(full.x + IDLE_PAD)
+                        };
+                        draw_ime_badge(p, bx, full.y, full.h, w, label, native, &theme, 1.0);
+                    }
                     for (ind, w) in indicators.iter().zip(widths) {
                         draw_indicator(p, ind, RectF { x, y: 0.0, w, h: full.h }, 11.0, theme.accent);
                         x += w;
@@ -1623,7 +1686,7 @@ impl App {
             } else {
                 let _ = KillTimer(Some(self.hwnd()), TIMER_LYRIC);
             }
-            if self.cfg.current.island.ime && !self.paused && self.presence != Presence::Hidden && self.size == SizeClass::Idle {
+            if !self.paused && self.presence != Presence::Hidden && shows_ime(self.size, self.cfg.current.island.ime) {
                 SetTimer(Some(self.hwnd()), TIMER_IME, IME_WATCH_MS, None);
             } else {
                 let _ = KillTimer(Some(self.hwnd()), TIMER_IME);
@@ -1674,17 +1737,23 @@ impl App {
     fn route_to_panels(&mut self, e: &AppEvent) {
         let hwnd = self.tx.hwnd();
         let before = self.panels.iter().find_map(|p| p.live()).map(|l| l.color);
-        let mut changed = false;
+        let mut any_changed = false;
+        let mut active_changed = false;
         let origin = (self.target_rect.left, self.target_rect.top);
         let scale = self.monitor.scale;
-        for p in self.panels.iter_mut() {
+        for (i, p) in self.panels.iter_mut().enumerate() {
             let mut ctx = Ctx { cfg: &self.cfg.current, tx: &self.tx, hwnd, dev: &self.dev, origin, scale };
-            changed |= p.on_event(e, &mut ctx);
+            let c = p.on_event(e, &mut ctx);
+            any_changed |= c;
+            if i == self.active {
+                active_changed |= c;
+            }
         }
         let after = self.panels.iter().find_map(|p| p.live()).map(|l| l.color);
+        let relevant = if self.size == SizeClass::Expanded { active_changed } else { any_changed };
         // About to change size: drawn again once it has.
         if !self.rest_changed() {
-            if needs_redraw(self.size, changed, before, after) {
+            if needs_redraw(self.size, relevant, before, after) {
                 self.redraw();
             }
             self.update_bars();
@@ -1825,7 +1894,7 @@ impl App {
         self.glide = Default::default();
         self.stop_glide();
         // Before `on_open`: Search redraws from there.
-        self.slide_tab_dot = !matches!(self.tab_drag, Some((_, _, true))) && crate::ui::hover::animations_on();
+        self.slide_tab_dot = !self.tab_drag.is_some_and(|d| d.moved) && crate::ui::hover::animations_on();
         self.active = idx;
         self.with_active(|p, ctx| p.on_open(ctx));
         self.redraw();
@@ -1842,22 +1911,24 @@ impl App {
 
     /// Moves the pressed tab to the place under the pointer.
     fn drag_tab(&mut self, x: f32) {
-        let Some((id, start, moved)) = self.tab_drag else { return };
+        let Some(mut drag) = self.tab_drag else { return };
         // A shaky click is still a click.
-        if !moved && (x - start).abs() < 6.0 {
+        if !drag.moved && (x - drag.start_x).abs() < TAB_DRAG_START_DIP {
             return;
         }
-        self.tab_drag = Some((id, start, true));
+        let started = !drag.moved;
+        drag.moved = true;
+        self.tab_drag = Some(drag);
         // The dragged tab is the open one, so the island comes back to it.
-        if !moved {
-            self.select_tab(id);
+        if started {
+            self.select_tab(drag.id);
         }
         let under = self.hits.iter().find_map(|h| match h.action {
             Action::SelectTab(t) if x >= h.rect.x && x < h.rect.x + h.rect.w => Some(t),
             _ => None,
         });
         let at = |t| self.panels.iter().position(|p| p.id() == t);
-        let (Some(from), Some(to)) = (at(id), under.and_then(at)) else { return };
+        let (Some(from), Some(to)) = (at(drag.id), under.and_then(at)) else { return };
         if from == to {
             return;
         }
@@ -1865,26 +1936,126 @@ impl App {
         let panel = self.panels.remove(from);
         self.panels.insert(to, panel);
         self.active = self.panels.iter().position(|p| p.id() == active).unwrap_or(0);
+        drag.reordered = true;
+        self.tab_drag = Some(drag);
         self.redraw();
     }
 
     /// Lets go of a tab and saves the new order; whether it had been dragged.
     fn end_tab_drag(&mut self) -> bool {
-        let Some((_, _, moved)) = self.tab_drag.take() else { return false };
-        if moved {
+        let Some(drag) = self.tab_drag.take() else { return false };
+        if drag.reordered {
             let shown: Vec<PanelId> = self.panels.iter().map(|p| p.id()).collect();
             let list = crate::panels::reordered(&self.cfg.current.panels, &shown);
-            let toml = crate::settings::edit::toml_array(&list);
-            let version = config::PANELS_VERSION.to_string();
-            match crate::settings::edit::save_keys("", &[("panels", &toml), ("panels_version", &version)]) {
-                Ok(_) => {
-                    self.cfg.current.panels = list;
-                    crate::settings::window::reread();
+            if list != self.cfg.current.panels {
+                let toml = crate::settings::edit::toml_array(&list);
+                let version = config::PANELS_VERSION.to_string();
+                match crate::settings::edit::save_keys("", &[("panels", &toml), ("panels_version", &version)]) {
+                    Ok(saved) => {
+                        let mut expected = self.cfg.current.clone();
+                        expected.panels = list.clone();
+                        expected.panels_version = config::PANELS_VERSION;
+                        if saved == expected {
+                            self.cfg.current = saved;
+                            self.config_text = read_config_text(&config::config_path()).ok();
+                        } else {
+                            self.cfg.current.panels = list;
+                        }
+                        crate::settings::window::reread();
+                    }
+                    Err(e) => log::debug(&e.to_string()),
                 }
-                Err(e) => log::debug(&e.to_string()),
             }
         }
-        moved
+        drag.moved
+    }
+
+    /// Ends any active mouse drag when capture is lost or left button is no longer held.
+    fn cancel_mouse_drags(&mut self) {
+        self.end_tab_drag();
+        if std::mem::take(&mut self.pressed_in) && self.with_active(|p, ctx| p.on_press_end(false, ctx)) {
+            self.redraw();
+        }
+        self.dragging = None;
+        self.bar_drag = None;
+        self.press = None;
+        unsafe {
+            if GetCapture() == self.hwnd() {
+                let _ = ReleaseCapture();
+            }
+        }
+    }
+
+    fn handle_mouse_move(&mut self, wparam: WPARAM, lparam: LPARAM) {
+        if self.bar_drag.is_some() {
+            if wparam.0 & MK_LBUTTON.0 as usize == 0 {
+                self.cancel_mouse_drags();
+            } else {
+                let (x, y) = self.dip_from_lparam(lparam);
+                self.drag_bar(x, y);
+                return;
+            }
+        }
+        if self.touch.is_some() {
+            // A finger still down keeps the island open.
+            self.collapse_pending = false;
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd()), TIMER_COLLAPSE);
+            }
+            let (x, y) = self.dip_from_lparam(lparam);
+            let notches = self.touch.as_mut().map_or(0, |t| t.move_to(x, y));
+            if notches != 0 && y >= TAB_ROW_HEIGHT {
+                self.panels[self.active].on_hover(x, y);
+                if self.panels[self.active].on_wheel(notches) {
+                    self.redraw();
+                }
+            }
+            return;
+        }
+        let has_mouse_drag = self.press.is_some() || self.tab_drag.is_some() || self.pressed_in || self.dragging.is_some();
+        if has_mouse_drag && wparam.0 & MK_LBUTTON.0 as usize == 0 {
+            self.cancel_mouse_drags();
+        }
+        if self.press.is_some() {
+            let (x, y) = self.dip_from_lparam(lparam);
+            if let Some((_, _, a)) = self.press.take_if(|(px, py, _)| (x - *px).hypot(y - *py) >= DRAG_START_DIP) {
+                self.panel_action(&a);
+            }
+            return;
+        }
+        if self.tab_drag.is_some() {
+            let (x, _) = self.dip_from_lparam(lparam);
+            self.drag_tab(x);
+            return;
+        }
+        if self.pressed_in {
+            let (x, y) = self.dip_from_lparam(lparam);
+            self.panels[self.active].on_press_move(x, y);
+            self.redraw();
+            return;
+        }
+        if self.dragging.is_some() {
+            let (x, _) = self.dip_from_lparam(lparam);
+            self.drag_to(x, false);
+            return;
+        }
+        self.collapse_pending = false;
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd()), TIMER_COLLAPSE);
+        }
+        self.track_leave();
+        if self.size == SizeClass::Expanded && !touch::from_finger() {
+            let (x, y) = self.dip_from_lparam(lparam);
+            self.hover.set_pointer(Some((x, y)));
+            self.apply_hover();
+            if self.panels[self.active].on_pointer_move(x, y) {
+                self.redraw();
+            }
+            // The pointer over a scrolling tab shows its bar.
+            if self.scroll.is_some_and(|i| i.over(x, y)) && Self::now_ms().saturating_sub(self.bar_woke) > BAR_WAKE_MS {
+                self.sync_scrollbar(self.scroll, true);
+            }
+        }
     }
 
     /// A mouse message's point, from the island's top-left (pixels), as what
@@ -2040,6 +2211,7 @@ impl App {
             | AppEvent::DailyWallpaper
             | AppEvent::Search(_)
             | AppEvent::TaskSample(_)
+            | AppEvent::TaskIcons(_)
             | AppEvent::ScreenTime(_)
             | AppEvent::ClipboardChanged
             | AppEvent::Notifications(_)
@@ -2188,10 +2360,9 @@ impl App {
         if self.size != SizeClass::Expanded && !self.size.is_popup() {
             self.size = self.rest_size();
         }
-        self.refresh_monitor();
         self.apply_visibility();
         self.update_sources();
-        self.redraw();
+        self.refresh_monitor();
     }
 
     fn set_paused(&mut self, paused: bool) {
@@ -2272,7 +2443,7 @@ impl App {
     }
 
     fn on_foreground(&mut self) {
-        if self.cfg.current.island.ime && self.read_island_ime() && self.size == SizeClass::Idle {
+        if shows_ime(self.size, self.cfg.current.island.ime) && self.read_island_ime() {
             self.redraw();
         }
         let front = crate::taskbar::winwatch::foreground();
@@ -2581,7 +2752,11 @@ impl App {
     pub fn handle_message(&mut self, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
         match msg {
             WM_APP_EVENT => {
+                let mut batch = Vec::new();
                 while let Ok(e) = self.rx.try_recv() {
+                    batch.push(e);
+                }
+                for e in coalesce_events(batch) {
                     self.on_event(e);
                 }
                 Some(LRESULT(0))
@@ -2639,11 +2814,6 @@ impl App {
                 Some(LRESULT(0))
             }
             WM_LBUTTONDOWN if self.size == SizeClass::Expanded && self.grab_bar(lparam) => Some(LRESULT(0)),
-            WM_MOUSEMOVE if self.bar_drag.is_some() => {
-                let (x, y) = self.dip_from_lparam(lparam);
-                self.drag_bar(x, y);
-                Some(LRESULT(0))
-            }
             WM_LBUTTONUP if self.bar_drag.is_some() => {
                 self.bar_drag = None;
                 unsafe {
@@ -2659,7 +2829,7 @@ impl App {
                 // A mouse may drag a tab; a finger swipes between them.
                 if self.size == SizeClass::Expanded && y < TAB_ROW_HEIGHT && !touch::from_finger() {
                     if let Some(Action::SelectTab(id)) = hit_test(&self.hits, x, y).map(|h| h.action.clone()) {
-                        self.tab_drag = Some((id, x, false));
+                        self.tab_drag = Some(TabDrag { id, start_x: x, moved: false, reordered: false });
                         self.press = None;
                         self.touch = None;
                         unsafe {
@@ -2745,7 +2915,7 @@ impl App {
                 Some(LRESULT(0))
             }
             WM_TIMER if wparam.0 == TIMER_IME => {
-                if self.cfg.current.island.ime && self.size == SizeClass::Idle && self.read_island_ime() {
+                if shows_ime(self.size, self.cfg.current.island.ime) && self.read_island_ime() {
                     self.redraw();
                 }
                 Some(LRESULT(0))
@@ -2944,38 +3114,9 @@ impl App {
                 }
                 Some(LRESULT(0))
             }
-            WM_MOUSEMOVE if self.touch.is_some() => {
-                // A finger still down keeps the island open.
-                self.collapse_pending = false;
-                unsafe {
-                    let _ = KillTimer(Some(self.hwnd()), TIMER_COLLAPSE);
-                }
-                let (x, y) = self.dip_from_lparam(lparam);
-                let notches = self.touch.as_mut().map_or(0, |t| t.move_to(x, y));
-                if notches != 0 && y >= TAB_ROW_HEIGHT {
-                    self.panels[self.active].on_hover(x, y);
-                    if self.panels[self.active].on_wheel(notches) {
-                        self.redraw();
-                    }
-                }
-                Some(LRESULT(0))
-            }
-            WM_MOUSEMOVE if self.press.is_some() => {
-                let (x, y) = self.dip_from_lparam(lparam);
-                if let Some((_, _, a)) = self.press.take_if(|(px, py, _)| (x - *px).hypot(y - *py) >= DRAG_START_DIP) {
-                    self.panel_action(&a);
-                }
-                Some(LRESULT(0))
-            }
             // Taken away (another window came up): no button-up follows.
             WM_CAPTURECHANGED => {
-                self.end_tab_drag();
-                if std::mem::take(&mut self.pressed_in) && self.with_active(|p, ctx| p.on_press_end(false, ctx)) {
-                    self.redraw();
-                }
-                self.dragging = None;
-                self.bar_drag = None;
-                self.press = None;
+                self.cancel_mouse_drags();
                 // A finger kept the island open; with it gone, close as a
                 // pointer that left would.
                 if self.touch.take().is_some() && !self.cursor_inside() {
@@ -2983,40 +3124,8 @@ impl App {
                 }
                 None
             }
-            WM_MOUSEMOVE if self.tab_drag.is_some() => {
-                let (x, _) = self.dip_from_lparam(lparam);
-                self.drag_tab(x);
-                Some(LRESULT(0))
-            }
-            WM_MOUSEMOVE if self.pressed_in => {
-                let (x, y) = self.dip_from_lparam(lparam);
-                self.panels[self.active].on_press_move(x, y);
-                self.redraw();
-                Some(LRESULT(0))
-            }
-            WM_MOUSEMOVE if self.dragging.is_some() => {
-                let (x, _) = self.dip_from_lparam(lparam);
-                self.drag_to(x, false);
-                Some(LRESULT(0))
-            }
             WM_MOUSEMOVE => {
-                self.collapse_pending = false;
-                unsafe {
-                    let _ = KillTimer(Some(self.hwnd()), TIMER_COLLAPSE);
-                }
-                self.track_leave();
-                if self.size == SizeClass::Expanded && !touch::from_finger() {
-                    let (x, y) = self.dip_from_lparam(lparam);
-                    self.hover.set_pointer(Some((x, y)));
-                    self.apply_hover();
-                    if self.panels[self.active].on_pointer_move(x, y) {
-                        self.redraw();
-                    }
-                    // The pointer over a scrolling tab shows its bar.
-                    if self.scroll.is_some_and(|i| i.over(x, y)) && Self::now_ms().saturating_sub(self.bar_woke) > BAR_WAKE_MS {
-                        self.sync_scrollbar(self.scroll, true);
-                    }
-                }
+                self.handle_mouse_move(wparam, lparam);
                 Some(LRESULT(0))
             }
             WM_MOUSELEAVE => {
@@ -3157,7 +3266,7 @@ impl App {
                 Some(LRESULT(0))
             }
             WM_TIMER if wparam.0 == TIMER_TICK => {
-                if self.size == SizeClass::Expanded {
+                if self.size == SizeClass::Expanded && self.with_active(|p, ctx| p.on_tick(ctx)) {
                     self.redraw();
                 }
                 Some(LRESULT(0))
@@ -3387,6 +3496,32 @@ fn slim_glow(music: Option<crate::config::Rgba>, on: bool) -> Option<crate::conf
 
 fn music_colour(live: Option<crate::config::Rgba>, on: bool, size: SizeClass) -> Option<crate::config::Rgba> {
     live.filter(|_| on && size != SizeClass::Expanded)
+}
+
+/// Keeps only the latest event for latest-wins variants within a single drain batch.
+fn coalesce_events(events: Vec<AppEvent>) -> Vec<AppEvent> {
+    let key = |e: &AppEvent| -> Option<u8> {
+        match e {
+            AppEvent::ConfigChanged => Some(0),
+            AppEvent::WorkArea => Some(1),
+            AppEvent::TrayChanged => Some(2),
+            AppEvent::ForegroundChanged => Some(3),
+            AppEvent::TaskSample(_) => Some(4),
+            AppEvent::Controls(_) => Some(5),
+            AppEvent::ClipboardChanged => Some(6),
+            _ => None,
+        }
+    };
+    let mut keep = vec![true; events.len()];
+    let mut last_idx = [None; 7];
+    for (i, e) in events.iter().enumerate() {
+        if let Some(k) = key(e) {
+            if let Some(prev) = last_idx[k as usize].replace(i) {
+                keep[prev] = false;
+            }
+        }
+    }
+    events.into_iter().zip(keep).filter_map(|(e, k)| k.then_some(e)).collect()
 }
 
 #[cfg(test)]
@@ -3675,8 +3810,8 @@ mod tests {
         let (w, h) = island_size_dip(&cfg, SizeClass::Music);
         crate::ui::painter::shot::take("closed-song-clock", w as u32, 2 * h as u32, |p| {
             let full = RectF { x: 0.0, y: 0.0, w, h };
-            draw_live_title_and_clock(p, full, &live, &theme);
-            draw_live_title(p, RectF { y: h, ..full }, &live, &theme);
+            draw_live_title_and_clock(p, full, &live, &theme, None);
+            draw_live_title(p, RectF { y: h, ..full }, &live, &theme, None);
         });
     }
 
@@ -3952,6 +4087,60 @@ mod tests {
         assert!(!needs_redraw(SizeClass::Slim, true, a, a));
         assert!(needs_redraw(SizeClass::Collapsed, true, a, a));
         assert!(!needs_redraw(SizeClass::Expanded, false, a, b));
+    }
+
+    #[test]
+    fn ime_badge_stays_visible_while_music_is_playing() {
+        assert!(shows_ime(SizeClass::Idle, true));
+        assert!(shows_ime(SizeClass::Collapsed, true));
+        assert!(shows_ime(SizeClass::Music, true));
+        assert!(!shows_ime(SizeClass::Slim, true));
+        assert!(!shows_ime(SizeClass::Expanded, true));
+        assert!(!shows_ime(SizeClass::Level, true));
+        assert!(!shows_ime(SizeClass::Popup, true));
+        assert!(!shows_ime(SizeClass::Music, false));
+    }
+
+    #[test]
+    fn live_ime_slot_reserves_space_on_the_right_when_wide_enough() {
+        let wide = RectF { x: 40.0, y: 0.0, w: 120.0, h: 34.0 };
+        let (text, badge) = split_live_ime(wide, Some(22.0));
+        let badge = badge.unwrap();
+        assert_eq!(text.w, 120.0 - 22.0 - IME_GAP);
+        assert_eq!(badge.x, 40.0 + 120.0 - 22.0);
+        assert_eq!(badge.w, 22.0);
+
+        let narrow = RectF { x: 40.0, y: 0.0, w: 40.0, h: 34.0 };
+        let (text, badge) = split_live_ime(narrow, Some(22.0));
+        assert_eq!(text, narrow);
+        assert_eq!(badge, None);
+
+        let (text, badge) = split_live_ime(wide, None);
+        assert_eq!(text, wide);
+        assert_eq!(badge, None);
+    }
+
+    #[test]
+    fn event_coalescing_keeps_latest_duplicates_and_preserves_other_events() {
+        let events = vec![
+            AppEvent::TrayChanged,
+            AppEvent::TaskSample(crate::taskmgr::sampler::SystemSample { cpu: 10.0, ..Default::default() }),
+            AppEvent::TaskIcons(vec![("a.exe".into(), (1, 1), vec![0, 0, 0, 0])]),
+            AppEvent::ConfigChanged,
+            AppEvent::TrayChanged,
+            AppEvent::Volume { level: 0.5, muted: false, popup: false },
+            AppEvent::TaskSample(crate::taskmgr::sampler::SystemSample { cpu: 42.0, ..Default::default() }),
+            AppEvent::ConfigChanged,
+            AppEvent::TaskIcons(vec![("b.exe".into(), (1, 1), vec![0, 0, 0, 0])]),
+        ];
+        let got = coalesce_events(events);
+        assert_eq!(got.len(), 6);
+        assert!(matches!(got[0], AppEvent::TaskIcons(ref v) if v[0].0 == "a.exe"));
+        assert!(matches!(got[1], AppEvent::TrayChanged));
+        assert!(matches!(got[2], AppEvent::Volume { .. }));
+        assert!(matches!(got[3], AppEvent::TaskSample(ref s) if s.cpu == 42.0));
+        assert!(matches!(got[4], AppEvent::ConfigChanged));
+        assert!(matches!(got[5], AppEvent::TaskIcons(ref v) if v[0].0 == "b.exe"));
     }
 
     #[test]

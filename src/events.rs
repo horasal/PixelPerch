@@ -97,6 +97,8 @@ pub enum AppEvent {
     DailyWallpaper,
     /// A task manager sample (only while the task manager panel is open).
     TaskSample(crate::taskmgr::sampler::SystemSample),
+    /// Decoded task manager app icons (read off the UI thread).
+    TaskIcons(Vec<(String, (u32, u32), Vec<u8>)>),
     /// Read for the Screen time tab.
     ScreenTime(crate::screentime::News),
     /// The Windows clipboard changed (read it on the UI thread).

@@ -545,21 +545,31 @@ impl DockPanel {
             .collect();
         self.tray_bitmaps.retain(|(id, h, ..), _| live.contains(&(*id, *h)));
         self.tray_icons = visible;
+        self.prepare_tray_bitmaps();
     }
 
-    fn tray_bitmap(&mut self, icon: &TrayIcon, scale: f32, dark: bool) -> Option<ID2D1Bitmap1> {
-        let dev = self.last_dev.as_ref()?;
+    fn prepare_tray_bitmaps(&mut self) {
+        let Some(dev) = self.last_dev.clone() else { return };
+        let px = icons::native_icon_px(TRAY_ICON, self.last_scale);
+        let dark = self.last_dark;
+        for i in 0..self.tray_icons.len() {
+            let Some(h) = self.tray_icons[i].icon.as_ref().map(|ic| ic.handle()) else { continue };
+            let key = (self.tray_icons[i].id, h.0 as isize, px, dark);
+            if self.tray_bitmaps.contains_key(&key) {
+                continue;
+            }
+            let b = sign_bitmap(&dev, h, px.max(1) as u32, dark)
+                .map_err(|e| log::debug(&format!("dock panel tray bitmap failed: {e}")))
+                .ok();
+            self.tray_bitmaps.insert(key, b);
+        }
+    }
+
+    fn cached_tray_bitmap(&self, icon: &TrayIcon, scale: f32, dark: bool) -> Option<ID2D1Bitmap1> {
         let h = icon.icon.as_ref()?.handle();
         let px = icons::native_icon_px(TRAY_ICON, scale);
         let key = (icon.id, h.0 as isize, px, dark);
-        if let Some(b) = self.tray_bitmaps.get(&key) {
-            return b.clone();
-        }
-        let b = sign_bitmap(dev, h, px.max(1) as u32, dark)
-            .map_err(|e| log::debug(&format!("dock panel tray bitmap failed: {e}")))
-            .ok();
-        self.tray_bitmaps.insert(key, b.clone());
-        b
+        self.tray_bitmaps.get(&key).and_then(Clone::clone)
     }
 
     fn record_foreground_recent(&mut self) {
@@ -885,13 +895,25 @@ impl Panel for DockPanel {
     }
 
     fn on_open(&mut self, ctx: &mut Ctx) {
+        let prev_scale = self.icon_scale;
+        let prev_dark = self.last_dark;
+        let prev_recent = self.show_recent;
+        let prev_tray = self.show_tray;
+        let prev_pins_source = self.pins_source.clone();
         self.is_open = true;
         self.last_dev = Some(ctx.dev.clone());
         self.sync_scale(ctx.scale);
         self.last_dark = wants_dark_menu(ctx.cfg.active_theme());
         self.sync_cfg(ctx.cfg);
+        let state_changed = (prev_scale - self.icon_scale).abs() > 0.01
+            || prev_dark != self.last_dark
+            || prev_recent != self.show_recent
+            || prev_tray != self.show_tray
+            || prev_pins_source != self.pins_source;
         self.refresh_pin_icons();
-        self.refresh_windows();
+        if state_changed || self.last_refresh.is_none_or(|t| t.elapsed() >= Duration::from_millis(FAST_REFRESH_MS)) {
+            self.refresh_windows();
+        }
         self.refresh_tray();
     }
 
@@ -905,6 +927,32 @@ impl Panel for DockPanel {
     fn tick_ms(&self) -> Option<u32> {
         let fast = self.fast_refresh_until.is_some_and(|until| Instant::now() < until);
         Some(if fast { 200 } else { 1000 })
+    }
+
+    fn on_tick(&mut self, ctx: &mut Ctx) -> bool {
+        self.last_dev = Some(ctx.dev.clone());
+        let prev_scale = self.icon_scale;
+        self.sync_scale(ctx.scale);
+        let dark = wants_dark_menu(ctx.cfg.active_theme());
+        let dark_changed = dark != self.last_dark;
+        self.last_dark = dark;
+        let scale_changed = (prev_scale - self.icon_scale).abs() > 0.01;
+        let mut changed = false;
+        if scale_changed {
+            self.refresh_pin_icons();
+            changed = true;
+        }
+        if dark_changed || scale_changed {
+            self.prepare_tray_bitmaps();
+            changed = true;
+        }
+        let fast = self.fast_refresh_until.is_some_and(|until| Instant::now() < until);
+        let refresh_after = if fast { FAST_REFRESH_MS } else { LIVE_REFRESH_MS };
+        if self.last_refresh.is_none_or(|t| t.elapsed() >= Duration::from_millis(refresh_after)) {
+            self.refresh_windows();
+            changed = true;
+        }
+        changed
     }
 
     fn holds_open(&self) -> bool {
@@ -1137,15 +1185,9 @@ impl Panel for DockPanel {
     }
 
     fn draw(&mut self, p: &mut Painter, area: RectF, hits: &mut Vec<HitRegion>) {
-        let fast = self.fast_refresh_until.is_some_and(|until| Instant::now() < until);
-        let refresh_after = if fast { FAST_REFRESH_MS } else { LIVE_REFRESH_MS };
-        if self.last_refresh.is_none_or(|t| t.elapsed() >= Duration::from_millis(refresh_after)) {
-            self.refresh_windows();
-        }
         let theme = p.theme.clone();
         let accent = theme.accent;
         let dark = wants_dark_menu(&theme);
-        self.last_dark = dark;
         let lay = layout(area, self.show_tray);
         self.last_layout = Some(lay);
         self.left_scroll = self.left_scroll.clamp(0.0, self.left_max_scroll(lay.left));
@@ -1361,7 +1403,7 @@ impl Panel for DockPanel {
                         w: TRAY_ICON,
                         h: TRAY_ICON,
                     };
-                    if let Some(bmp) = self.tray_bitmap(ic, scale, dark) {
+                    if let Some(bmp) = self.cached_tray_bitmap(ic, scale, dark) {
                         p.crisp_image(&bmp, ir);
                     } else {
                         p.icon(GLYPH_APP, ir, 12.0, theme.subtext);

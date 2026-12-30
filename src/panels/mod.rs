@@ -182,6 +182,11 @@ pub trait Panel {
     fn tick_ms(&self) -> Option<u32> {
         None
     }
+    /// Called on `TIMER_TICK` while this panel is open (outside drawing).
+    /// Returns true when a redraw is needed.
+    fn on_tick(&mut self, _ctx: &mut Ctx) -> bool {
+        true
+    }
     /// A typed character while the panel has keyboard focus.
     fn on_char(&mut self, _c: char, _ctx: &mut Ctx) -> bool {
         false

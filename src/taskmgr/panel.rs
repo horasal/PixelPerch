@@ -13,7 +13,7 @@ use crate::config::{Rgba, SortBy};
 use crate::events::AppEvent;
 use crate::layout::RectF;
 use crate::panels::{Ctx, Panel, PanelId};
-use crate::render::image::exe_icon;
+use crate::render::image::upload_pbgra;
 use crate::ui::field::Field;
 use crate::ui::hit::{Action, HitRegion};
 use crate::ui::painter::{Align, Painter, TextStyle};
@@ -146,6 +146,7 @@ impl Histories {
 
 pub struct TaskPanel {
     sampler: Option<Sampler>,
+    generation: u64,
     sample: Option<SystemSample>,
     hist: Histories,
     sort: Option<SortBy>,
@@ -163,6 +164,7 @@ impl TaskPanel {
     pub fn new() -> TaskPanel {
         TaskPanel {
             sampler: None,
+            generation: 0,
             sample: None,
             hist: Histories::default(),
             sort: None,
@@ -174,15 +176,14 @@ impl TaskPanel {
         }
     }
 
-    fn take_sample(&mut self, s: &SystemSample, ctx: &Ctx) {
+    fn take_sample(&mut self, s: &SystemSample) {
         self.hist.record(s);
-        for path in s.apps.iter().filter_map(|r| r.exe_path.as_ref()) {
-            if !self.icons.contains_key(path) {
-                self.icons.insert(path.clone(), exe_icon(ctx.dev, path).ok());
-            }
-        }
         self.sample = Some(s.clone());
         self.advance_end();
+    }
+
+    fn accepts_sample(&self, s: &SystemSample) -> bool {
+        self.sampler.is_some() && s.generation == self.generation
     }
 
     /// Moves End task along once per sample: finished, or time to offer force.
@@ -400,13 +401,17 @@ impl Panel for TaskPanel {
         let cfg = &ctx.cfg.taskmgr;
         let sort = *self.sort.get_or_insert(cfg.sort);
         if self.sampler.is_none() {
-            self.sampler = Some(Sampler::start(ctx.tx.clone(), cfg.rows.max(1), sort));
+            let known = self.icons.keys().cloned().collect();
+            let (sampler, generation) = Sampler::start(ctx.tx.clone(), cfg.rows.max(1), sort, known);
+            self.sampler = Some(sampler);
+            self.generation = generation;
         }
     }
 
     fn on_close(&mut self, _ctx: &mut Ctx) {
         self.find.release();
         self.find.text.clear();
+        self.generation = 0;
         if let Some(s) = self.sampler.take() {
             s.stop();
         }
@@ -507,9 +512,15 @@ impl Panel for TaskPanel {
 
     fn on_event(&mut self, e: &AppEvent, ctx: &mut Ctx) -> bool {
         match e {
-            AppEvent::TaskSample(s) if self.sampler.is_some() => {
-                self.take_sample(s, ctx);
+            AppEvent::TaskSample(s) if self.accepts_sample(s) => {
+                self.take_sample(s);
                 true
+            }
+            AppEvent::TaskIcons(batch) => {
+                for (path, (w, h), pixels) in batch {
+                    self.icons.entry(path.clone()).or_insert_with(|| upload_pbgra(ctx.dev, *w, *h, pixels).ok());
+                }
+                self.sampler.is_some()
             }
             _ => false,
         }
@@ -606,6 +617,21 @@ mod tests {
     }
 
     #[test]
+    fn stale_or_closed_task_samples_are_ignored() {
+        let mut p = TaskPanel::new();
+        let (tx, _rx) = crate::events::EventSender::new(windows::Win32::Foundation::HWND::default());
+        assert!(!p.accepts_sample(&SystemSample { generation: 0, ..Default::default() }));
+        let (sampler, generation) = Sampler::start(tx, 5, SortBy::Cpu, std::collections::HashSet::new());
+        p.sampler = Some(sampler);
+        p.generation = generation;
+        assert!(!p.accepts_sample(&SystemSample { generation: generation.wrapping_sub(1), ..Default::default() }));
+        assert!(p.accepts_sample(&SystemSample { generation, ..Default::default() }));
+        p.sampler.take().unwrap().stop();
+        p.generation = 0;
+        assert!(!p.accepts_sample(&SystemSample { generation, ..Default::default() }));
+    }
+
+    #[test]
     #[ignore = "a picture for the README"]
     fn picture_tasks() {
         use crate::ui::painter::shot;
@@ -629,7 +655,7 @@ mod tests {
             t.hist.disk.push(w(0.9, 3.0e6, 1.4e6));
             t.hist.net.push(w(0.6, 2.0e6, 0.9e6));
         }
-        t.sample = Some(SystemSample { cpu: 23.0, mem_used: 7500 * MIB, mem_total: 16384 * MIB, gpu: Some(17.0), gpu_temp_c: Some(51), npu: None, disk_bps: 3 * MIB, net_bps: 2 * MIB, apps, reading: true });
+        t.sample = Some(SystemSample { generation: 0, cpu: 23.0, mem_used: 7500 * MIB, mem_total: 16384 * MIB, gpu: Some(17.0), gpu_temp_c: Some(51), npu: None, disk_bps: 3 * MIB, net_bps: 2 * MIB, apps, reading: true });
         shot::tab(PanelId::TaskMgr, |p, area, hits| {
             for (name, glyph, c) in [
                 ("Browser", '\u{E774}', Rgba(0x3B, 0x82, 0xF6, 0xFF)),

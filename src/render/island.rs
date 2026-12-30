@@ -84,6 +84,8 @@ pub struct IslandVisual {
     snap_content: bool,
     /// The island's size as last set.
     shape_size: Vector2,
+    /// The content drawing surface size (physical px) as last allocated.
+    surface_size: (f32, f32),
     /// How long its animations take next to the usual ones.
     pace: f32,
 }
@@ -276,6 +278,7 @@ impl IslandVisual {
             content_after: None,
             snap_content: false,
             shape_size: Vector2 { x: 0.0, y: 0.0 },
+            surface_size: (1.0, 1.0),
             pace: 1.0,
         })
     }
@@ -648,13 +651,19 @@ impl IslandVisual {
 
     /// Resizes the content drawing surface (physical pixels) and the visual showing it.
     pub fn resize_content(&mut self, dev: &RenderDevice, w: f32, h: f32) -> Result<()> {
-        self.surface = dev.create_surface(w, h)?;
+        let size = (w.max(1.0), h.max(1.0));
+        if self.surface_size == size {
+            return Ok(());
+        }
+        self.surface = dev.create_surface(size.0, size.1)?;
         let brush = self.dev_compositor.CreateSurfaceBrushWithSurface(&self.surface)?;
         brush.SetStretch(CompositionStretch::None)?;
         brush.SetHorizontalAlignmentRatio(0.0)?;
         brush.SetVerticalAlignmentRatio(0.0)?;
         self.content.SetBrush(&brush)?;
-        self.content.SetSize(Vector2 { x: w, y: h })
+        self.content.SetSize(Vector2 { x: size.0, y: size.1 })?;
+        self.surface_size = size;
+        Ok(())
     }
 
     pub fn content_surface(&self) -> &CompositionDrawingSurface {

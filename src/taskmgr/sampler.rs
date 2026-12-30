@@ -2,8 +2,12 @@
 //! stopped when it closes, so it costs nothing the rest of the time.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
+
+use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 
 use super::calc::{AppRow, ProcId, display_fallback, find_rows, group, top_n};
 use super::sys::{self, Names, Pdh, ProcReader};
@@ -16,9 +20,15 @@ const FIRST_SAMPLE_MS: u64 = 300;
 /// The tab stays open this long before anything is read, so turning past it
 /// costs nothing.
 const SETTLE: Duration = Duration::from_millis(150);
+const ICON_PX: i32 = 32;
+
+static GENERATION: AtomicU64 = AtomicU64::new(0);
+/// Serializes overlapping sampler threads so PDH queries never run concurrently.
+static SAMPLE_LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Clone, Debug, Default)]
 pub struct SystemSample {
+    pub generation: u64,
     pub cpu: f32,
     pub mem_used: u64,
     pub mem_total: u64,
@@ -43,39 +53,115 @@ enum Cmd {
 
 pub struct Sampler {
     cmd: Sender<Cmd>,
+    stop: Arc<AtomicBool>,
+    generation: u64,
+}
+
+fn is_alive(stop: &AtomicBool, generation: u64) -> bool {
+    !stop.load(Ordering::Acquire) && GENERATION.load(Ordering::Acquire) == generation
+}
+
+fn send_new_icons(tx: &EventSender, sample: &SystemSample, known_icons: &mut HashSet<String>, stop: &AtomicBool, generation: u64) {
+    let mut batch = Vec::new();
+    for path in sample.apps.iter().filter_map(|r| r.exe_path.as_deref()) {
+        if !is_alive(stop, generation) {
+            return;
+        }
+        if !known_icons.insert(path.to_string()) {
+            continue;
+        }
+        if let Some((w, h, pixels)) = crate::taskbar::icon_helper::icon_pixels_aside(path, ICON_PX) {
+            batch.push((path.to_string(), (w, h), pixels));
+        }
+    }
+    if !batch.is_empty() && is_alive(stop, generation) {
+        tx.send(AppEvent::TaskIcons(batch));
+    }
 }
 
 impl Sampler {
-    pub fn start(tx: EventSender, rows: usize, sort: SortBy) -> Sampler {
+    pub fn start(tx: EventSender, rows: usize, sort: SortBy, mut known_icons: HashSet<String>) -> (Sampler, u64) {
+        let generation = GENERATION.fetch_add(1, Ordering::AcqRel) + 1;
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = stop.clone();
         let (cmd, rx) = channel();
         let spawned = std::thread::Builder::new().name("taskmgr-sampler".into()).spawn(move || {
+            unsafe {
+                let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            }
             let Some((sort, query)) = settled(&rx, SETTLE, sort) else { return };
-            let mut st = State { query, ..State::new(rows, sort) };
-            st.prime();
+            if !is_alive(&stop_bg, generation) {
+                return;
+            }
+            let mut st = {
+                let _guard = SAMPLE_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+                if !is_alive(&stop_bg, generation) {
+                    return;
+                }
+                let mut st = State { query, ..State::new(rows, sort) };
+                if !is_alive(&stop_bg, generation) {
+                    return;
+                }
+                st.prime();
+                st
+            };
             let mut wait = FIRST_SAMPLE_MS;
             loop {
                 match rx.recv_timeout(Duration::from_millis(wait)) {
                     Ok(Cmd::Sort(s)) => {
+                        if !is_alive(&stop_bg, generation) {
+                            break;
+                        }
                         st.sort = s;
-                        tx.send(AppEvent::TaskSample(st.resend()));
+                        let mut sample = st.resend();
+                        sample.generation = generation;
+                        if !is_alive(&stop_bg, generation) {
+                            break;
+                        }
+                        tx.send(AppEvent::TaskSample(sample.clone()));
+                        send_new_icons(&tx, &sample, &mut known_icons, &stop_bg, generation);
                         continue;
                     }
                     Ok(Cmd::Find(q)) => {
+                        if !is_alive(&stop_bg, generation) {
+                            break;
+                        }
                         st.query = q;
-                        tx.send(AppEvent::TaskSample(st.resend()));
+                        let mut sample = st.resend();
+                        sample.generation = generation;
+                        if !is_alive(&stop_bg, generation) {
+                            break;
+                        }
+                        tx.send(AppEvent::TaskSample(sample.clone()));
+                        send_new_icons(&tx, &sample, &mut known_icons, &stop_bg, generation);
                         continue;
                     }
                     Ok(Cmd::Stop) | Err(RecvTimeoutError::Disconnected) => break,
                     Err(RecvTimeoutError::Timeout) => {}
                 }
-                tx.send(AppEvent::TaskSample(st.sample()));
+                if !is_alive(&stop_bg, generation) {
+                    break;
+                }
+                let mut sample = {
+                    let _guard = SAMPLE_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+                    if !is_alive(&stop_bg, generation) {
+                        break;
+                    }
+                    st.sample()
+                };
+                sample.generation = generation;
+                if !is_alive(&stop_bg, generation) {
+                    break;
+                }
+                tx.send(AppEvent::TaskSample(sample.clone()));
+                send_new_icons(&tx, &sample, &mut known_icons, &stop_bg, generation);
                 wait = SAMPLE_MS;
             }
         });
         if let Err(e) = spawned {
             crate::log::debug(&format!("task manager sampler failed to start: {e}"));
         }
-        Sampler { cmd }
+        (Sampler { cmd, stop, generation }, generation)
     }
 
     pub fn set_sort(&self, s: SortBy) {
@@ -88,6 +174,14 @@ impl Sampler {
 
     /// Signals the thread and returns at once; it exits within one wait.
     pub fn stop(self) {
+        drop(self);
+    }
+}
+
+impl Drop for Sampler {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        let _ = GENERATION.compare_exchange(self.generation, self.generation.wrapping_add(1), Ordering::AcqRel, Ordering::Acquire);
         let _ = self.cmd.send(Cmd::Stop);
     }
 }
@@ -183,7 +277,7 @@ impl State {
 
         let (gpu, gpu_temp_c, npu, disk_bps) = self.gpu_and_disk();
         let (mem_used, mem_total) = sys::memory();
-        self.last = SystemSample { cpu, mem_used, mem_total, gpu, gpu_temp_c, npu, disk_bps, net_bps, apps: Vec::new(), reading: false };
+        self.last = SystemSample { generation: 0, cpu, mem_used, mem_total, gpu, gpu_temp_c, npu, disk_bps, net_bps, apps: Vec::new(), reading: false };
         SystemSample { reading: true, ..self.resend() }
     }
 
